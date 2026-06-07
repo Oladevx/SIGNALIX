@@ -280,7 +280,7 @@ const TradingChart = memo(
       });
     }, [theme]);
 
-    /* ---- data & signal updates ---- */
+    /* ---- Effect 1: Handle candle data updates ---- */
     useEffect(() => {
       const chart = chartRef.current;
       const series = seriesRef.current;
@@ -329,9 +329,31 @@ const TradingChart = memo(
         });
       }
 
+      if (shouldResetViewport) {
+        const len = candles.length;
+        if (len > 0) {
+          chartRef.current?.timeScale().setVisibleLogicalRange({
+            from: len - 150,
+            to: len + 15,
+          });
+        }
+      }
+
+      if (isReset) {
+        lastInstrumentRef.current = activeInstrument ?? null;
+        lastTimeframeRef.current = activeTimeframe ?? null;
+      }
+
       prevLengthRef.current = currentLength;
       prevFirstTimeRef.current = currentFirstTime;
       prevLastTimeRef.current = currentLastTime;
+    }, [candles, activeInstrument, activeTimeframe]);
+
+    /* ---- Effect 2: Draw indicators, zones, and signals ---- */
+    useEffect(() => {
+      const chart = chartRef.current;
+      const series = seriesRef.current;
+      if (!chart || !series) return;
 
       /* --- clear existing price lines --- */
       priceLinesRef.current.forEach((line) => {
@@ -493,13 +515,11 @@ const TradingChart = memo(
         priceLinesRef.current.push(slLine);
 
         // TP & SL Zones (entry to TP, entry to SL)
-        // Find candles starting from the signal time to draw the zone
         const zoneCandles = candles.filter((c) => c.time >= latestSig.time);
         if (zoneCandles.length > 0) {
           const isBuy = latestSig.type === 'BUY';
 
           // TP Zone (light green)
-          // If BUY: TP is above entry. If SELL: TP is below entry.
           const tpZoneSeries = chart.addBaselineSeries({
             baseValue: { type: 'price', price: latestSig.entry },
             topFillColor1: isBuy ? 'rgba(0, 255, 150, 0.08)' : 'transparent',
@@ -521,14 +541,13 @@ const TradingChart = memo(
           zoneSeriesRef.current.push(tpZoneSeries);
 
           // SL Zone (light red)
-          // If BUY: SL is below entry. If SELL: SL is above entry.
           const slZoneSeries = chart.addBaselineSeries({
             baseValue: { type: 'price', price: latestSig.entry },
             topFillColor1: isBuy ? 'transparent' : 'rgba(255, 61, 90, 0.08)',
             topFillColor2: isBuy ? 'transparent' : 'rgba(255, 61, 90, 0.02)',
             topLineColor: 'transparent',
             bottomFillColor1: isBuy ? 'rgba(255, 61, 90, 0.08)' : 'transparent',
-            bottomFillColor2: isBuy ? 'transparent' : 'rgba(255, 61, 90, 0.02)',
+            bottomFillColor2: isBuy ? 'rgba(255, 61, 90, 0.02)' : 'transparent',
             bottomLineColor: 'transparent',
             lineVisible: false,
             priceLineVisible: false,
@@ -581,22 +600,22 @@ const TradingChart = memo(
           let text = 'BOS';
 
           if (shift.type === 'BULLISH_BOS') {
-            color = '#00f0ff'; // cyan
+            color = '#00f0ff';
             shape = 'arrowUp';
             position = 'belowBar';
             text = 'BOS';
           } else if (shift.type === 'BEARISH_BOS') {
-            color = '#ff3d5a'; // red
+            color = '#ff3d5a';
             shape = 'arrowDown';
             position = 'aboveBar';
             text = 'BOS';
           } else if (shift.type === 'BULLISH_CHOCH') {
-            color = '#c72cff'; // purple
+            color = '#c72cff';
             shape = 'arrowUp';
             position = 'belowBar';
             text = 'CHOCH';
           } else if (shift.type === 'BEARISH_CHOCH') {
-            color = '#8a2be2'; // violet
+            color = '#8a2be2';
             shape = 'arrowDown';
             position = 'aboveBar';
             text = 'CHOCH';
@@ -613,26 +632,23 @@ const TradingChart = memo(
         .filter(Boolean) as SeriesMarker<Time>[];
 
       const markers = [...signalMarkers, ...shiftMarkers];
-
-      // Markers must be sorted by time ascending
       markers.sort((a, b) => (a.time as number) - (b.time as number));
 
       series.setMarkers(markers);
-
-      if (shouldResetViewport) {
-        const len = candles.length;
-        if (len > 0) {
-          chartRef.current?.timeScale().setVisibleLogicalRange({
-            from: len - 150,
-            to: len + 15,
-          });
-        }
-      }
-      if (isReset) {
-        lastInstrumentRef.current = activeInstrument ?? null;
-        lastTimeframeRef.current = activeTimeframe ?? null;
-      }
-    }, [candles, signals, activeStrategy, getFilteredSignals, keyLevels, priceAlerts, structureShifts, orderBlocks, fvgs, activeInstrument, activeTimeframe]);
+    }, [
+      signals,
+      activeStrategy,
+      keyLevels,
+      priceAlerts,
+      structureShifts,
+      orderBlocks,
+      fvgs,
+      candles.length,
+      candles.length > 0 ? candles[candles.length - 1].time : 0,
+      activeInstrument,
+      activeTimeframe,
+      getFilteredSignals,
+    ]);
 
     /* ---- keydown zoom/fit listeners ---- */
     useEffect(() => {
