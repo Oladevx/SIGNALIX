@@ -117,6 +117,10 @@ const TradingChart = memo(
     const lastInstrumentRef = useRef<string | null>(null);
     const lastTimeframeRef = useRef<string | null>(null);
 
+    // Track length and time of last candle to handle incremental updates smoothly
+    const prevLengthRef = useRef<number>(0);
+    const prevLastTimeRef = useRef<number>(0);
+
     /* ---- expose updateCandle via imperative handle ---- */
     useImperativeHandle(ref, () => ({
       updateCandle(candle: Candle) {
@@ -269,14 +273,41 @@ const TradingChart = memo(
       if (!chart || !series) return;
 
       /* --- set candle data --- */
-      const mapped: CandlestickData<Time>[] = candles.map((c) => ({
-        time: c.time as Time,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      }));
-      series.setData(mapped);
+      const currentLength = candles.length;
+      const currentLastTime = currentLength > 0 ? candles[currentLength - 1].time : 0;
+
+      const isNewInstrumentOrTimeframe =
+        activeInstrument !== lastInstrumentRef.current ||
+        activeTimeframe !== lastTimeframeRef.current;
+
+      const isReset =
+        isNewInstrumentOrTimeframe ||
+        currentLength === 0 ||
+        prevLengthRef.current === 0 ||
+        Math.abs(currentLength - prevLengthRef.current) > 2;
+
+      if (isReset) {
+        const mapped: CandlestickData<Time>[] = candles.map((c) => ({
+          time: c.time as Time,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        }));
+        series.setData(mapped);
+      } else {
+        const lastCandle = candles[currentLength - 1];
+        series.update({
+          time: lastCandle.time as Time,
+          open: lastCandle.open,
+          high: lastCandle.high,
+          low: lastCandle.low,
+          close: lastCandle.close,
+        });
+      }
+
+      prevLengthRef.current = currentLength;
+      prevLastTimeRef.current = currentLastTime;
 
       /* --- clear existing price lines --- */
       priceLinesRef.current.forEach((line) => {
@@ -564,13 +595,16 @@ const TradingChart = memo(
 
       series.setMarkers(markers);
 
-      /* --- fit content --- */
-      const isNewInstrumentOrTimeframe =
-        activeInstrument !== lastInstrumentRef.current ||
-        activeTimeframe !== lastTimeframeRef.current;
-
       if (isNewInstrumentOrTimeframe) {
-        chartRef.current?.timeScale().fitContent();
+        const len = candles.length;
+        if (len > 0) {
+          chartRef.current?.timeScale().setVisibleLogicalRange({
+            from: len - 150,
+            to: len + 5,
+          });
+        } else {
+          chartRef.current?.timeScale().fitContent();
+        }
         lastInstrumentRef.current = activeInstrument ?? null;
         lastTimeframeRef.current = activeTimeframe ?? null;
       }
@@ -629,6 +663,12 @@ const TradingChart = memo(
 
     return (
       <div className="relative w-full h-full min-h-[200px]" style={{ minHeight: 200 }}>
+        {candles.length === 0 && (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/45 backdrop-blur-sm select-none rounded-lg">
+            <div className="w-8 h-8 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin mb-3" />
+            <p className="text-xs font-mono text-cyan-400/80 tracking-widest">// SECURING MARKET STREAM...</p>
+          </div>
+        )}
         <div
           ref={containerRef}
           className="w-full h-full"
