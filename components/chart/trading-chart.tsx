@@ -82,6 +82,14 @@ const STRATEGY_COLORS: Record<string, string> = {
 
 const DEFAULT_STRATEGY_COLOR = '#00E5FF';
 
+const getTimeframeSeconds = (tf: string): number => {
+  const norm = tf.toLowerCase();
+  if (norm.endsWith('m')) return parseInt(norm) * 60;
+  if (norm.endsWith('h')) return parseInt(norm) * 3600;
+  if (norm.endsWith('d')) return parseInt(norm) * 86400;
+  return 60;
+};
+
 /* ------------------------------------------------------------------ */
 /*  Component                                                          */
 /* ------------------------------------------------------------------ */
@@ -119,6 +127,7 @@ const TradingChart = memo(
 
     // Track length and time of last candle to handle incremental updates smoothly
     const prevLengthRef = useRef<number>(0);
+    const prevFirstTimeRef = useRef<number>(0);
     const prevLastTimeRef = useRef<number>(0);
 
     /* ---- expose updateCandle via imperative handle ---- */
@@ -279,17 +288,26 @@ const TradingChart = memo(
 
       /* --- set candle data --- */
       const currentLength = candles.length;
+      const currentFirstTime = currentLength > 0 ? candles[0].time : 0;
       const currentLastTime = currentLength > 0 ? candles[currentLength - 1].time : 0;
 
       const isNewInstrumentOrTimeframe =
         activeInstrument !== lastInstrumentRef.current ||
         activeTimeframe !== lastTimeframeRef.current;
 
+      const tfSeconds = getTimeframeSeconds(activeTimeframe || '1m');
+
       const isReset =
         isNewInstrumentOrTimeframe ||
         currentLength === 0 ||
         prevLengthRef.current === 0 ||
+        currentFirstTime !== prevFirstTimeRef.current ||
         Math.abs(currentLength - prevLengthRef.current) > 2;
+
+      const shouldResetViewport =
+        isNewInstrumentOrTimeframe ||
+        prevLengthRef.current === 0 ||
+        Math.abs(currentFirstTime - prevFirstTimeRef.current) > tfSeconds * 2;
 
       if (isReset) {
         const mapped: CandlestickData<Time>[] = candles.map((c) => ({
@@ -312,6 +330,7 @@ const TradingChart = memo(
       }
 
       prevLengthRef.current = currentLength;
+      prevFirstTimeRef.current = currentFirstTime;
       prevLastTimeRef.current = currentLastTime;
 
       /* --- clear existing price lines --- */
@@ -600,7 +619,7 @@ const TradingChart = memo(
 
       series.setMarkers(markers);
 
-      if (isReset) {
+      if (shouldResetViewport) {
         const len = candles.length;
         if (len > 0) {
           chartRef.current?.timeScale().setVisibleLogicalRange({
@@ -608,6 +627,8 @@ const TradingChart = memo(
             to: len + 15,
           });
         }
+      }
+      if (isReset) {
         lastInstrumentRef.current = activeInstrument ?? null;
         lastTimeframeRef.current = activeTimeframe ?? null;
       }
