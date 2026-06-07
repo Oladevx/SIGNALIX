@@ -1,83 +1,90 @@
-@import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@300;400;500;600&family=Rajdhani:wght@400;500;600;700&display=swap');
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --bg-primary: #040c14;
-  --bg-grid: #0a1a24;
-  --accent-cyan: #00E5FF;
-  --color-bullish: #00c87a;
-  --color-bearish: #ff3d5a;
-  --color-tp-green: #00ff96;
-  --glass-bg: rgba(10, 26, 36, 0.6);
-  --glass-border: rgba(0, 229, 255, 0.15);
-  --glass-glow: rgba(0, 229, 255, 0.05);
-  --font-heading: 'Rajdhani', sans-serif;
-  --font-mono: 'SF Mono', 'Fira Code', 'Fira Mono', 'Roboto Mono', monospace;
+  --bg-primary: #05050f;
+  --bg-secondary: #090918;
+  --bg-tertiary: #0e0e24;
+  --border-color: rgba(255, 255, 255, 0.06);
+  
+  --accent-cyan: #00f0ff;
+  --accent-violet: #8a2be2;
+  --accent-purple: #c72cff;
+  
+  --color-bullish: #10b981;
+  --color-bearish: #ef4444;
+  --color-bullish-glow: rgba(16, 185, 129, 0.15);
+  --color-bearish-glow: rgba(239, 68, 68, 0.15);
+  
+  --glass-bg: rgba(9, 9, 24, 0.65);
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --glass-glow: rgba(0, 240, 255, 0.03);
+
+  --text-primary: #f1f3f9;
+  --text-secondary: rgba(255, 255, 255, 0.7);
+  --text-muted: rgba(255, 255, 255, 0.45);
+  
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Rajdhani', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+.light {
+  --bg-primary: #f8fafc;
+  --bg-secondary: #ffffff;
+  --bg-tertiary: #f1f5f9;
+  --border-color: rgba(15, 23, 42, 0.08);
+  
+  --accent-cyan: #0284c7;
+  --accent-violet: #4f46e5;
+  --accent-purple: #7c3aed;
+  
+  --color-bullish: #059669;
+  --color-bearish: #dc2626;
+  --color-bullish-glow: rgba(5, 150, 105, 0.08);
+  --color-bearish-glow: rgba(220, 38, 38, 0.08);
+  
+  --glass-bg: rgba(255, 255, 255, 0.85);
+  --glass-border: rgba(15, 23, 42, 0.08);
+  --glass-glow: rgba(2, 132, 199, 0.02);
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
 }
 
 /* ── Base ───────────────────────────────────────────── */
 
-*,
-*::before,
-*::after {
+* {
   box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(138, 43, 226, 0.25) var(--bg-primary);
 }
 
 html {
   scroll-behavior: smooth;
+  background-color: var(--bg-primary);
 }
 
 body {
-  margin: 0;
-  padding: 0;
   background-color: var(--bg-primary);
-  color: #e0e0e0;
-  font-family: var(--font-heading);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-}
-
-/* ── Scanline Animation ─────────────────────────────── */
-
-@keyframes scanline {
-  0% {
-    top: -4px;
-  }
-  100% {
-    top: 100%;
-  }
-}
-
-@keyframes pulse-glow {
-  0%,
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 6px 2px var(--color-bullish);
-  }
-  50% {
-    opacity: 0.5;
-    box-shadow: 0 0 12px 4px var(--color-bullish);
-  }
-}
-
-@keyframes pulse-text {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.4;
-  }
+  overflow-x: hidden;
 }
 
 /* ── Custom Scrollbar ───────────────────────────────── */
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -85,46 +92,101 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(0, 229, 255, 0.2);
-  border-radius: 3px;
+  background: rgba(138, 43, 226, 0.25);
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.03);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 229, 255, 0.4);
+  background: rgba(0, 240, 255, 0.5);
+  box-shadow: 0 0 8px rgba(0, 240, 255, 0.5);
 }
 
-/* Firefox */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(0, 229, 255, 0.2) var(--bg-primary);
-}
-
-/* ── Selection Styling ──────────────────────────────── */
+/* ── Selection ──────────────────────────────────────── */
 
 ::selection {
-  background: rgba(0, 229, 255, 0.3);
+  background: rgba(0, 240, 255, 0.25);
   color: #ffffff;
 }
 
-::-moz-selection {
-  background: rgba(0, 229, 255, 0.3);
-  color: #ffffff;
+/* ── Utilities ──────────────────────────────────────── */
+
+.glass-panel {
+  background: var(--glass-bg);
+  backdrop-filter: blur(12px) saturate(140%);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
 }
 
-/* ── Global Transitions ─────────────────────────────── */
-
-a,
-button,
-input,
-select,
-textarea {
-  transition: all 0.2s ease;
+.glass-panel-glow {
+  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37), 
+              0 0 1px 1px rgba(0, 240, 255, 0.05),
+              inset 0 0 12px rgba(255, 255, 255, 0.02);
 }
 
-input:-webkit-autofill,
-input:-webkit-autofill:hover,
-input:-webkit-autofill:focus {
-  -webkit-text-fill-color: #ffffff;
-  -webkit-box-shadow: 0 0 0px 1000px var(--bg-primary) inset;
-  transition: background-color 5000s ease-in-out 0s;
+.neon-border-cyan {
+  border-color: rgba(0, 240, 255, 0.3);
+  box-shadow: 0 0 10px rgba(0, 240, 255, 0.15);
+}
+
+.neon-border-violet {
+  border-color: rgba(138, 43, 226, 0.3);
+  box-shadow: 0 0 10px rgba(138, 43, 226, 0.15);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+/* ── Animations ─────────────────────────────────────── */
+
+@keyframes pulse-cyan {
+  0%, 100% {
+    box-shadow: 0 0 4px rgba(0, 240, 255, 0.2);
+    border-color: rgba(0, 240, 255, 0.15);
+  }
+  50% {
+    box-shadow: 0 0 12px rgba(0, 240, 255, 0.4);
+    border-color: rgba(0, 240, 255, 0.3);
+  }
+}
+
+.animate-pulse-cyan {
+  animation: pulse-cyan 3s infinite ease-in-out;
+}
+
+@keyframes scanline {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(100%);
+  }
+}
+
+.scanline-bg::after {
+  content: " ";
+  display: block;
+  position: absolute;
+  top: 0; left: 0; bottom: 0; right: 0;
+  background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 240, 255, 0.05) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.03), rgba(0, 255, 0, 0.01), rgba(0, 0, 255, 0.03));
+  z-index: 10;
+  background-size: 100% 3px, 6px 100%;
+  pointer-events: none;
+}
+
+/* ── Transitions ────────────────────────────────────── */
+
+a, button, input, select, textarea {
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Webpack/Next image fixes */
+img {
+  max-width: 100%;
+  height: auto;
 }

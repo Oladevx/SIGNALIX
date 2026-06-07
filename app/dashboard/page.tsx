@@ -35,13 +35,18 @@ import {
   Volume2,
   VolumeX,
   Bell,
-  Trash2
+  Trash2,
+  Terminal,
+  Sun,
+  Moon,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 
 import { playSignalChime, playAlertChime } from '@/lib/alerts/audio';
 
 import TradingChart from '@/components/chart/trading-chart';
-import { BrokerModal } from '@/components/terminal';
+import { BrokerModal, CliTerminal } from '@/components/terminal';
 import { useTradingStore } from '@/store/trading-store';
 import { getDerivClient, DERIV_INSTRUMENTS } from '@/lib/deriv/client';
 import { TIMEFRAME_MAP } from '@/lib/deriv/types';
@@ -92,6 +97,94 @@ const STRATEGIES_LIST: StrategyCard[] = [
 ];
 
 /* ------------------------------------------------------------------ */
+/*  Demo Simulator Helpers                                            */
+/* ------------------------------------------------------------------ */
+
+const getTimeframeSeconds = (tf: string): number => {
+  const norm = tf.toLowerCase();
+  if (norm.endsWith('m')) return (parseInt(norm, 10) || 1) * 60;
+  if (norm.endsWith('h')) return (parseInt(norm, 10) || 1) * 3600;
+  if (norm.endsWith('d')) return (parseInt(norm, 10) || 1) * 86400;
+  return 60;
+};
+
+const INSTRUMENT_PROPERTIES: Record<string, { basePrice: number; step: number }> = {
+  'frxEURUSD': { basePrice: 1.08250, step: 0.00015 },
+  'frxGBPUSD': { basePrice: 1.27500, step: 0.00018 },
+  'frxXAUUSD': { basePrice: 2350.00, step: 0.4 },
+  'R_75': { basePrice: 125000.00, step: 15.0 },
+  'R_100': { basePrice: 285000.00, step: 35.0 },
+  'BOOM1000': { basePrice: 10250.00, step: 1.5 },
+  'BOOM500': { basePrice: 3120.00, step: 0.8 },
+  'CRASH1000': { basePrice: 5350.00, step: 1.2 },
+  'CRASH500': { basePrice: 30006.00, step: 4.5 },
+};
+
+function generateMockHistoricalCandles(
+  instrument: string,
+  count: number = 100,
+  timeStep: number = 60
+): any[] {
+  const candlesList: any[] = [];
+  const props = INSTRUMENT_PROPERTIES[instrument] || { basePrice: 150.0, step: 0.8 };
+  let price = props.basePrice;
+  const step = props.step;
+
+  const nowEpoch = Math.floor(Date.now() / 1000);
+  const startEpoch = nowEpoch - count * timeStep;
+  const alignedStart = startEpoch - (startEpoch % timeStep);
+
+  const isCrash = instrument.toUpperCase().startsWith('CRASH');
+  const isBoom = instrument.toUpperCase().startsWith('BOOM');
+
+  for (let i = 0; i < count; i++) {
+    const open = price;
+    let change = 0;
+
+    if (isCrash) {
+      // 95% chance of slow upward drift, 5% chance of crash drop
+      const shouldCrash = Math.random() < 0.05;
+      if (shouldCrash) {
+        change = -step * (10 + Math.random() * 20);
+      } else {
+        change = step * (0.1 + Math.random() * 0.3);
+      }
+    } else if (isBoom) {
+      // 95% chance of slow downward drift, 5% chance of spike up
+      const shouldSpike = Math.random() < 0.05;
+      if (shouldSpike) {
+        change = step * (10 + Math.random() * 20);
+      } else {
+        change = -step * (0.1 + Math.random() * 0.3);
+      }
+    } else {
+      // Normal random walk
+      change = (Math.random() - 0.49) * step;
+    }
+
+    const close = price + change;
+    let high = Math.max(open, close) + Math.random() * (step * 0.3);
+    let low = Math.min(open, close) - Math.random() * (step * 0.3);
+
+    // Make sure high/low cover spikes/crashes
+    high = Math.max(open, close, high);
+    low = Math.min(open, close, low);
+
+    candlesList.push({
+      time: alignedStart + i * timeStep,
+      open,
+      high,
+      low,
+      close,
+    });
+
+    price = close;
+  }
+
+  return candlesList;
+}
+
+/* ------------------------------------------------------------------ */
 /*  Main Page Component                                                */
 /* ------------------------------------------------------------------ */
 
@@ -108,6 +201,10 @@ export default function DashboardPage() {
     balance,
     candles,
     signals,
+    rejections,
+    marketStructure,
+    orderBlocks,
+    fvgs,
     currentTick,
     setActiveInstrument,
     setActiveTimeframe,
@@ -117,20 +214,31 @@ export default function DashboardPage() {
     setBalance,
     setUserId,
     setSignals,
+    volatilityAnalysis,
+    spikeAnalysis,
+    mtfConfluence,
   } = useTradingStore();
 
   /* ---------- Local State ---------- */
   const [isConnectingOverlay, setIsConnectingOverlay] = useState(true);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const scanTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const [activeTab, setActiveTab] = useState<'positions' | 'history' | 'stats'>('positions');
+  const demoIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const lastMtfFetchTimeRef = useRef<number>(0);
+  const mtfCandlesCacheRef = useRef<Record<string, any[]> | undefined>(undefined);
+  const [activeTab, setActiveTab] = useState<'positions' | 'history' | 'stats' | 'terminal'>('positions');
+  const [showRightSidebar, setShowRightSidebar] = useState<boolean>(true);
+  const [showBottomPanel, setShowBottomPanel] = useState<boolean>(true);
   const [confidenceThreshold, setConfidenceThreshold] = useState<number>(70);
-  const [enabledStrategies, setEnabledStrategies] = useState<Record<string, boolean>>({
-    EMA: true,
-    RSI: true,
-    BOLLINGER: true,
-    'S/R': true,
-  });
+  
+  // TradingView layout states
+  const [activeRightTab, setActiveRightTab] = useState<'hud' | 'rejections' | 'ai' | 'alerts'>('hud');
+  const [showSymbolDropdown, setShowSymbolDropdown] = useState(false);
+  const [showConfidenceDropdown, setShowConfidenceDropdown] = useState(false);
+  const [showVolumeDropdown, setShowVolumeDropdown] = useState(false);
+  const [symbolSearch, setSymbolSearch] = useState('');
+  const [symbolTab, setSymbolTab] = useState<'all' | 'forex' | 'synthetic'>('all');
+  // enabledStrategies removed
 
   // Trade Execution Modal State
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -244,6 +352,88 @@ export default function DashboardPage() {
   const [alertPriceInput, setAlertPriceInput] = useState<string>('');
   const [alertDirectionInput, setAlertDirectionInput] = useState<'above' | 'below'>('above');
 
+  // Theme Mode state & toggle
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const nextTheme = prev === 'dark' ? 'light' : 'dark';
+      localStorage.setItem('signalix_theme', nextTheme);
+      if (nextTheme === 'light') {
+        document.documentElement.classList.add('light');
+      } else {
+        document.documentElement.classList.remove('light');
+      }
+      return nextTheme;
+    });
+  }, []);
+
+  // Bottom Panel Height Resizing State
+  const [bottomPanelHeight, setBottomPanelHeight] = useState<number>(256);
+  const isDraggingRef = useRef<boolean>(false);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+
+  const startResizing = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    isDraggingRef.current = true;
+    setIsDragging(true);
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+  }, []);
+
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!isDraggingRef.current) return;
+      const newHeight = window.innerHeight - e.clientY;
+      // Impose boundaries: min 60px, max 80% of window height
+      if (newHeight >= 60 && newHeight <= window.innerHeight * 0.8) {
+        setBottomPanelHeight(newHeight);
+      }
+    };
+
+    const handleMouseUp = () => {
+      if (isDraggingRef.current) {
+        isDraggingRef.current = false;
+        setIsDragging(false);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+      }
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, []);
+
+  // Sidebar/Footer toggle handlers with local storage persistence
+  const toggleRightSidebar = useCallback(() => {
+    setShowRightSidebar((prev) => {
+      const newVal = !prev;
+      localStorage.setItem('signalix_show_right_sidebar', String(newVal));
+      return newVal;
+    });
+  }, []);
+
+  const handleRightTabClick = useCallback((tab: 'hud' | 'rejections' | 'ai' | 'alerts') => {
+    setShowRightSidebar((prevOpen) => {
+      const isSameTab = activeRightTab === tab;
+      const nextOpen = isSameTab ? !prevOpen : true;
+      localStorage.setItem('signalix_show_right_sidebar', String(nextOpen));
+      return nextOpen;
+    });
+    setActiveRightTab(tab);
+  }, [activeRightTab]);
+
+  const toggleBottomPanel = useCallback(() => {
+    setShowBottomPanel((prev) => {
+      const newVal = !prev;
+      localStorage.setItem('signalix_show_bottom_panel', String(newVal));
+      return newVal;
+    });
+  }, []);
+
   // Refs for inside callbacks to prevent stale closures
   const priceAlertsRef = useRef<any[]>([]);
   const isMutedRef = useRef<boolean>(false);
@@ -288,6 +478,23 @@ export default function DashboardPage() {
       const savedVolume = localStorage.getItem('signalix_volume');
       if (savedVolume) {
         setVolume(parseFloat(savedVolume));
+      }
+      const savedTheme = localStorage.getItem('signalix_theme') as 'dark' | 'light' | null;
+      if (savedTheme) {
+        setTheme(savedTheme);
+        if (savedTheme === 'light') {
+          document.documentElement.classList.add('light');
+        } else {
+          document.documentElement.classList.remove('light');
+        }
+      }
+      const savedRightSidebar = localStorage.getItem('signalix_show_right_sidebar');
+      if (savedRightSidebar) {
+        setShowRightSidebar(savedRightSidebar === 'true');
+      }
+      const savedBottomPanel = localStorage.getItem('signalix_show_bottom_panel');
+      if (savedBottomPanel) {
+        setShowBottomPanel(savedBottomPanel === 'true');
       }
     }
   }, []);
@@ -472,6 +679,52 @@ export default function DashboardPage() {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) return;
 
+      const now = Date.now();
+      const isLive = getDerivClient().isConnected;
+      const shouldFetchMtf = !mtfCandlesCacheRef.current || (isLive ? (now - lastMtfFetchTimeRef.current > 30000) : true);
+
+      if (shouldFetchMtf) {
+        if (isLive) {
+          try {
+            const client = getDerivClient();
+            const tfs = ['5m', '15m', '1h', '4h', '1d'];
+            const fetchPromises = tfs.map(async (tf) => {
+              const gran = TIMEFRAME_MAP[tf] || 60;
+              const hist = await client.getCandles(symbol, gran, 100);
+              return {
+                tf,
+                candles: hist.map((c) => ({
+                  time: c.epoch,
+                  open: c.open,
+                  high: c.high,
+                  low: c.low,
+                  close: c.close,
+                })),
+              };
+            });
+            const results = await Promise.all(fetchPromises);
+            const cache: Record<string, any[]> = {};
+            for (const res of results) {
+              cache[res.tf] = res.candles;
+            }
+            mtfCandlesCacheRef.current = cache;
+            lastMtfFetchTimeRef.current = now;
+          } catch (err) {
+            console.error('[runSignalScan MTF fetch error]', err);
+          }
+        } else {
+          // Simulator: generate mock candles for all 5 timeframes in parallel
+          mtfCandlesCacheRef.current = {
+            '5m': generateMockHistoricalCandles(symbol, 100, TIMEFRAME_MAP['5m']),
+            '15m': generateMockHistoricalCandles(symbol, 100, TIMEFRAME_MAP['15m']),
+            '1h': generateMockHistoricalCandles(symbol, 100, TIMEFRAME_MAP['1h']),
+            '4h': generateMockHistoricalCandles(symbol, 100, TIMEFRAME_MAP['4h']),
+            '1d': generateMockHistoricalCandles(symbol, 100, TIMEFRAME_MAP['1d']),
+          };
+          lastMtfFetchTimeRef.current = now;
+        }
+      }
+
       const response = await fetch('/api/signals', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -479,10 +732,41 @@ export default function DashboardPage() {
           instrument: symbol,
           timeframe,
           candles: candlesList,
+          multiTimeframeCandles: mtfCandlesCacheRef.current,
         }),
       });
 
       const data = await response.json();
+      const store = useTradingStore.getState();
+
+      if (data.volatilityAnalysis) {
+        store.setVolatilityAnalysis(data.volatilityAnalysis);
+      }
+
+      if (data.spikeAnalysis) {
+        store.setSpikeAnalysis(data.spikeAnalysis);
+      }
+
+      if (data.mtfConfluence) {
+        store.setMtfConfluence(data.mtfConfluence);
+      }
+
+      if (data.marketStructure) {
+        store.setMarketStructure(data.marketStructure);
+      }
+
+      if (data.rejections) {
+        store.setRejections(data.rejections);
+      }
+
+      if (data.orderBlocks) {
+        store.setOrderBlocks(data.orderBlocks);
+      }
+
+      if (data.fvgs) {
+        store.setFvgs(data.fvgs);
+      }
+
       if (data.signals) {
         const formatted = data.signals.map((s: any) => ({
           id: s.id,
@@ -499,11 +783,13 @@ export default function DashboardPage() {
           confluenceScore: s.confluenceScore,
           confluenceFactors: s.confluenceFactors,
           tier: s.tier,
+          grade: s.grade,
+          rejectionReasons: s.rejectionReasons,
+          penalties: s.penalties || [],
           executed: false,
         }));
 
         // Merge and deduplicate
-        const store = useTradingStore.getState();
         const existing = store.signals || [];
         const filteredNew = formatted.filter((f: any) => !existing.some((e: any) => e.id === f.id));
         if (filteredNew.length > 0) {
@@ -563,6 +849,93 @@ export default function DashboardPage() {
     }
   }, [setCandles, runSignalScan]);
 
+  /* ---------- Start Demo Simulator Mode ---------- */
+  const startDemoSimulator = useCallback((symbol: string, timeframe: string) => {
+    // 1. Clear existing interval
+    if (demoIntervalRef.current) {
+      clearInterval(demoIntervalRef.current);
+      demoIntervalRef.current = null;
+    }
+
+    // 2. Generate initial historical candles
+    const tfSeconds = getTimeframeSeconds(timeframe);
+    const mockCandles = generateMockHistoricalCandles(symbol, 100, tfSeconds);
+    setCandles(mockCandles);
+
+    // Initial signal scan on mock data
+    runSignalScan(symbol, timeframe, mockCandles);
+
+    // 3. Start simulation tick interval
+    const props = INSTRUMENT_PROPERTIES[symbol] || { basePrice: 150.0, step: 0.8 };
+    const step = props.step;
+    const intervalTime = 2000; // tick every 2 seconds
+
+    const isCrash = symbol.toUpperCase().startsWith('CRASH');
+    const isBoom = symbol.toUpperCase().startsWith('BOOM');
+
+    demoIntervalRef.current = setInterval(() => {
+      const store = useTradingStore.getState();
+      const currentList = [...store.candles];
+      if (currentList.length === 0) return;
+
+      const lastCandle = { ...currentList[currentList.length - 1] };
+      const nowEpoch = Math.floor(Date.now() / 1000);
+
+      // Check if time to roll over to next candle
+      const hasLapsed = nowEpoch - lastCandle.time >= tfSeconds;
+
+      let tickChange = 0;
+      if (isCrash) {
+        // 1.5% chance of crash drop
+        const shouldCrash = Math.random() < 0.015;
+        if (shouldCrash) {
+          tickChange = -step * (8 + Math.random() * 15);
+        } else {
+          // Slight upward drift
+          tickChange = step * 0.05 + (Math.random() - 0.5) * step * 0.1;
+        }
+      } else if (isBoom) {
+        // 1.5% chance of spike up
+        const shouldSpike = Math.random() < 0.015;
+        if (shouldSpike) {
+          tickChange = step * (8 + Math.random() * 15);
+        } else {
+          // Slight downward drift
+          tickChange = -step * 0.05 + (Math.random() - 0.5) * step * 0.1;
+        }
+      } else {
+        // Normal random walk
+        tickChange = (Math.random() - 0.49) * step;
+      }
+
+      const newPrice = lastCandle.close + tickChange;
+
+      if (hasLapsed) {
+        // Create new candle
+        const newCandle = {
+          time: lastCandle.time + tfSeconds,
+          open: lastCandle.close,
+          high: Math.max(lastCandle.close, newPrice) + Math.random() * (step * 0.2),
+          low: Math.min(lastCandle.close, newPrice) - Math.random() * (step * 0.2),
+          close: newPrice,
+        };
+        const updatedList = [...currentList.slice(1), newCandle];
+        setCandles(updatedList);
+        runSignalScan(symbol, timeframe, updatedList);
+      } else {
+        // Update existing candle
+        lastCandle.close = newPrice;
+        lastCandle.high = Math.max(lastCandle.high, newPrice);
+        lastCandle.low = Math.min(lastCandle.low, newPrice);
+        currentList[currentList.length - 1] = lastCandle;
+        setCandles(currentList);
+      }
+
+      // Sync live tick indicators on the dashboard
+      store.setCurrentTick(newPrice);
+    }, intervalTime);
+  }, [runSignalScan, setCandles]);
+
   /* ---------- Fetch Open Positions ---------- */
   const fetchPositions = useCallback(async () => {
     const client = getDerivClient();
@@ -614,6 +987,8 @@ export default function DashboardPage() {
             confluenceScore: score,
             confluenceFactors: [],
             tier: (score >= 75 ? 'ELITE' : 'STRONG') as 'ELITE' | 'STRONG',
+            grade: s.grade || ((score >= 90) ? 'A+' : (score >= 80) ? 'A' : (score >= 70) ? 'B' : 'C'),
+            rejectionReasons: s.rejection_reasons || [],
           };
         });
         setSignals(mapped);
@@ -697,9 +1072,11 @@ export default function DashboardPage() {
           fetchPositions();
         } catch (err) {
           console.error('[Deriv connect error]', err);
+          startDemoSimulator(activeInstrumentRef.current, activeTimeframeRef.current);
         }
       } else {
         setShowTokenModal(true);
+        startDemoSimulator(activeInstrumentRef.current, activeTimeframeRef.current);
       }
     };
 
@@ -708,6 +1085,10 @@ export default function DashboardPage() {
     return () => {
       const client = getDerivClient();
       client.disconnect();
+      if (demoIntervalRef.current) {
+        clearInterval(demoIntervalRef.current);
+        demoIntervalRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -717,8 +1098,18 @@ export default function DashboardPage() {
     const client = getDerivClient();
     if (client.isConnected) {
       loadHistoricalAndSubscribe(activeInstrument, activeTimeframe);
+    } else {
+      startDemoSimulator(activeInstrument, activeTimeframe);
     }
-  }, [activeInstrument, activeTimeframe, loadHistoricalAndSubscribe]);
+  }, [activeInstrument, activeTimeframe, isConnected, loadHistoricalAndSubscribe, startDemoSimulator]);
+
+  /* ---------- clear demo simulator when connected ---------- */
+  useEffect(() => {
+    if (isConnected && demoIntervalRef.current) {
+      clearInterval(demoIntervalRef.current);
+      demoIntervalRef.current = null;
+    }
+  }, [isConnected]);
 
   /* ---------- Periodic open positions polling ---------- */
   useEffect(() => {
@@ -833,6 +1224,47 @@ export default function DashboardPage() {
     }
   };
 
+  /* ---------- Direct Terminal Trade Execution ---------- */
+  const handleTerminalTrade = useCallback(async (direction: 'BUY' | 'SELL', stake: number, duration: string) => {
+    const client = getDerivClient();
+    if (!client.isConnected) {
+      alert('Deriv client is not connected.');
+      return;
+    }
+    try {
+      const durVal = parseInt(duration, 10) || 1;
+      const durUnit = duration.replace(/[0-9]/g, '') || 'm';
+
+      const response = await client.buyContract({
+        buy: 1,
+        price: stake,
+        parameters: {
+          amount: stake,
+          basis: 'stake',
+          contract_type: direction === 'BUY' ? 'CALL' : 'PUT',
+          currency: client.accountInfo?.currency || 'USD',
+          duration: durVal,
+          duration_unit: durUnit,
+          symbol: activeInstrumentRef.current,
+        }
+      });
+      
+      triggerToast({
+        type: 'trade_success',
+        direction,
+        amount: stake,
+        instrument: activeInstrumentRef.current,
+        contractId: response.buy.contract_id,
+      });
+
+      fetchPositions();
+      await client.getBalance();
+    } catch (err: any) {
+      console.error('[TERMINAL TRADE ERROR]', err);
+      alert(`Terminal Trade Execution Failed: ${err.message || 'Unknown error'}`);
+    }
+  }, [fetchPositions, triggerToast]);
+
   /* ---------- Confirm Execution Contract ---------- */
   const handleConfirmTrade = async () => {
     const client = getDerivClient();
@@ -883,15 +1315,32 @@ export default function DashboardPage() {
     router.push('/login');
   }, [supabase, router]);
 
+  /* ---------- Filtered instruments for symbol selector ---------- */
+  const filteredInstruments = useMemo(() => {
+    return DERIV_INSTRUMENTS.filter((inst) => {
+      const labelMatch = inst.label.toLowerCase().includes(symbolSearch.toLowerCase());
+      const symbolMatch = inst.symbol.toLowerCase().includes(symbolSearch.toLowerCase());
+      const matchesSearch = labelMatch || symbolMatch;
+      
+      if (symbolTab === 'forex') {
+        return matchesSearch && (inst.type === 'forex' || inst.type === 'commodity');
+      }
+      if (symbolTab === 'synthetic') {
+        return matchesSearch && inst.type === 'synthetic';
+      }
+      return matchesSearch;
+    });
+  }, [symbolSearch, symbolTab]);
+
   /* ---------- Map signals for dashboard logic ---------- */
   const overlaySignals = useMemo(() => {
     return (signals || []).map((s) => {
       let overlayStrat: 'EMA' | 'RSI' | 'BOLLINGER' | 'S/R' = 'EMA';
       const sName = s.strategy.toUpperCase();
-      if (sName.includes('EMA')) overlayStrat = 'EMA';
-      else if (sName.includes('RSI')) overlayStrat = 'RSI';
-      else if (sName.includes('BOLL') || sName.includes('BOLLINGER')) overlayStrat = 'BOLLINGER';
-      else if (sName.includes('SUPPORT') || sName.includes('S/R')) overlayStrat = 'S/R';
+      if (sName.includes('EMA') || sName.includes('ORDER BLOCK') || sName.includes('ICT')) overlayStrat = 'EMA';
+      else if (sName.includes('RSI') || sName.includes('SUPPLY') || sName.includes('DEMAND')) overlayStrat = 'RSI';
+      else if (sName.includes('BOLL') || sName.includes('BOLLINGER') || sName.includes('VWAP')) overlayStrat = 'BOLLINGER';
+      else if (sName.includes('SUPPORT') || sName.includes('S/R') || sName.includes('STRUCTURE') || sName.includes('BOS')) overlayStrat = 'S/R';
 
       return {
         id: s.id,
@@ -908,7 +1357,11 @@ export default function DashboardPage() {
         status: (s.executed ? 'ACTIVE' : 'PENDING') as 'PENDING' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED',
         createdAt: s.time * 1000,
         confluenceFactors: s.confluenceFactors || [],
-        tier: s.tier || ((s.confluenceScore || s.confidence || 0) >= 75 ? 'ELITE' : 'STRONG') as 'ELITE' | 'STRONG',
+        tier: s.tier || ((s.confluenceScore || s.confidence || 0) >= 75 ? 'ELITE' : 'STRONG') as 'ELITE' | 'STRONG' | 'FILTERED',
+        grade: s.grade,
+        penalties: s.penalties || [],
+        tradeReadinessScore: s.tradeReadinessScore,
+        tradeReadiness: s.tradeReadiness,
       };
     });
   }, [signals]);
@@ -917,17 +1370,16 @@ export default function DashboardPage() {
   const latestSignal = useMemo(() => {
     // Filter active instrument and check if strategy is active
     const filtered = overlaySignals.filter((s) => {
-      const isStratEnabled = enabledStrategies[s.strategy];
       const matchesFilter = activeStrategy === 'ALL' || s.strategy === activeStrategy || (activeStrategy === 'BOLL' && s.strategy === 'BOLLINGER');
-      return s.instrument === activeInstrument && isStratEnabled && matchesFilter && s.confluenceScore >= confidenceThreshold;
+      return s.instrument === activeInstrument && matchesFilter && s.confluenceScore >= confidenceThreshold;
     });
     return filtered[0] || null;
-  }, [overlaySignals, activeInstrument, activeStrategy, enabledStrategies, confidenceThreshold]);
+  }, [overlaySignals, activeInstrument, activeStrategy, confidenceThreshold]);
 
   /* ---------- Map chart signals ---------- */
   const chartSignals = useMemo(() => {
     return overlaySignals
-      .filter((s) => enabledStrategies[s.strategy] && s.confluenceScore >= confidenceThreshold)
+      .filter((s) => s.instrument === activeInstrument && s.confluenceScore >= confidenceThreshold)
       .map((s) => ({
         type: s.type,
         entry: s.entryPrice,
@@ -936,7 +1388,7 @@ export default function DashboardPage() {
         time: Math.floor(s.createdAt / 1000),
         strategy: s.strategyName || 'UNKNOWN',
       }));
-  }, [overlaySignals, enabledStrategies, confidenceThreshold]);
+  }, [overlaySignals, activeInstrument, confidenceThreshold]);
 
   /* ---------- Live Price Calculation ---------- */
   const livePrice = currentTick !== null ? currentTick : (candles[candles.length - 1]?.close || 1.08432);
@@ -1001,12 +1453,15 @@ export default function DashboardPage() {
 
       const key = e.key.toUpperCase();
 
-      if (key === 'B') {
+      if (e.altKey && key === 'L') {
         e.preventDefault();
-        openExecutionModal('BUY', false);
-      } else if (key === 'S') {
+        // Left strategy config sidebar is deleted
+      } else if (e.altKey && key === 'R') {
         e.preventDefault();
-        openExecutionModal('SELL', false);
+        toggleRightSidebar();
+      } else if (e.altKey && key === 'B') {
+        e.preventDefault();
+        toggleBottomPanel();
       } else if (key === 'C') {
         e.preventDefault();
         if (openPositions.length > 0) {
@@ -1038,548 +1493,337 @@ export default function DashboardPage() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [openExecutionModal, handleClosePosition, openPositions, setActiveStrategy, toggleMute, runAiAnalysis]);
+  }, [openExecutionModal, handleClosePosition, openPositions, setActiveStrategy, toggleMute, runAiAnalysis, toggleRightSidebar, toggleBottomPanel]);
 
   return (
-    <div
-      className="flex flex-col h-screen w-screen overflow-hidden select-none font-sans text-white main-terminal-container"
-      style={{ background: '#040c14' }}
-    >
-      {/* ============================================================ */}
-      {/*  TOPBAR                                                      */}
-      {/* ============================================================ */}
-      <header
-        className="flex items-center justify-between px-4 shrink-0"
-        style={{
-          height: 56,
-          borderBottom: '1px solid rgba(0, 229, 255, 0.08)',
-          background: 'rgba(4, 12, 20, 0.95)',
-        }}
-      >
-        {/* Logo */}
-        <div className="flex items-center gap-3">
-          <span
-            className="text-xl font-bold tracking-widest"
-            style={{
-              fontFamily: 'var(--font-rajdhani), sans-serif',
-              color: '#00E5FF',
-              textShadow: '0 0 10px rgba(0, 229, 255, 0.5)',
-            }}
-          >
-            SIGNALIX
-          </span>
-          <span className="text-[10px] bg-[#00E5FF]/10 text-[#00E5FF] px-1.5 py-0.5 rounded font-mono uppercase tracking-widest border border-[#00E5FF]/20">
-            HUD v2.4
-          </span>
-          <Link
-            href="/dashboard/journal"
-            className="text-[10px] bg-[#00E5FF]/5 hover:bg-[#00E5FF]/15 text-[#00E5FF] hover:text-white px-2.5 py-0.5 rounded font-mono border border-[#00E5FF]/20 transition-all uppercase font-bold tracking-wider"
-          >
-            📒 JOURNAL
-          </Link>
+    <div className="flex h-screen w-screen overflow-hidden select-none bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      {/* LEFT NAVIGATION BAR */}
+      <aside className="w-14 bg-[var(--bg-secondary)] border-r border-[var(--border-color)] flex flex-col items-center py-4 justify-between shrink-0">
+        <div className="flex flex-col items-center gap-6 w-full">
+          {/* Logo Icon */}
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#8a2be2] to-[#00f0ff] flex items-center justify-center shadow-lg shadow-[#00f0ff]/10">
+            <span className="font-display font-bold text-sm tracking-wider text-white">T</span>
+          </div>
+          
+          {/* Navigation Group */}
+          <nav className="flex flex-col items-center gap-4 w-full">
+            <button 
+              className="p-2.5 rounded-lg text-[#00f0ff] bg-black/5 dark:bg-white/5 border border-[#00f0ff]/20 shadow-md shadow-[#00f0ff]/5"
+              title="Trading Chart Console"
+            >
+              <Activity size={18} />
+            </button>
+            <Link 
+              href="/dashboard/journal" 
+              className="p-2.5 rounded-lg text-gray-500 hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/5 border border-transparent transition-all"
+              title="Trading Journal"
+            >
+              <BookOpen size={18} />
+            </Link>
+          </nav>
         </div>
 
-        {/* Center: Instrument pills grouped */}
-        <div className="flex items-center gap-6">
-          {/* Forex Group */}
-          <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded border border-white/5">
-            <span className="text-[9px] uppercase tracking-wider text-gray-500 px-1.5 font-bold">FX</span>
-            {DERIV_INSTRUMENTS.filter(i => i.type === 'forex' || i.type === 'commodity').map(inst => (
-              <button
-                key={inst.symbol}
-                onClick={() => setActiveInstrument(inst.symbol)}
-                className="px-2.5 py-0.5 rounded text-[11px] font-mono transition-all"
-                style={{
-                  background: activeInstrument === inst.symbol ? 'rgba(0, 229, 255, 0.15)' : 'transparent',
-                  color: activeInstrument === inst.symbol ? '#00E5FF' : 'rgba(255, 255, 255, 0.45)',
-                  border: activeInstrument === inst.symbol ? '1px solid rgba(0, 229, 255, 0.3)' : '1px solid transparent',
-                }}
-              >
-                {inst.label.replace('/USD', '').replace(' USD', '')}
-              </button>
-            ))}
-          </div>
-
-          {/* Synthetics Group */}
-          <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded border border-white/5">
-            <span className="text-[9px] uppercase tracking-wider text-gray-500 px-1.5 font-bold">SYN</span>
-            {DERIV_INSTRUMENTS.filter(i => i.type === 'synthetic').map(inst => (
-              <button
-                key={inst.symbol}
-                onClick={() => setActiveInstrument(inst.symbol)}
-                className="px-2.5 py-0.5 rounded text-[11px] font-mono transition-all"
-                style={{
-                  background: activeInstrument === inst.symbol ? 'rgba(0, 229, 255, 0.15)' : 'transparent',
-                  color: activeInstrument === inst.symbol ? '#00E5FF' : 'rgba(255, 255, 255, 0.45)',
-                  border: activeInstrument === inst.symbol ? '1px solid rgba(0, 229, 255, 0.3)' : '1px solid transparent',
-                }}
-              >
-                {inst.label.replace('Volatility ', 'V').replace(' 1000', '1k').replace(' 500', '500')}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Right Stats */}
-        <div className="flex items-center gap-6">
-          {/* Live Bid/Ask */}
-          <div className="text-right font-mono text-xs">
-            <span className="text-[9px] uppercase tracking-wider text-gray-500 block">Bid / Ask</span>
-            <span className="text-white/80">
-              {bidPrice.toFixed(pricePrecision)} / {askPrice.toFixed(pricePrecision)}
-            </span>
-          </div>
-
-          {/* Price Change */}
-          <div className="text-right font-mono text-xs">
-            <span className="text-[9px] uppercase tracking-wider text-gray-500 block">Change %</span>
-            <span style={{ color: isChangePositive ? '#00c87a' : '#ff3d5a' }}>
-              {isChangePositive ? '+' : ''}{changePct.toFixed(2)}%
-            </span>
-          </div>
-
-          {/* Balance */}
-          <div className="text-right font-mono">
-            <span className="text-[9px] uppercase tracking-wider text-gray-500 block">Balance</span>
-            <span className="text-xs font-semibold text-[#00ff96]">
-              {balance !== null ? `$${balance.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—'}
-            </span>
-          </div>
-
-          {/* Connection dots */}
-          <div className="flex items-center gap-1.5 font-mono text-xs">
-            <span
-              className="inline-block w-2.5 h-2.5 rounded-full"
-              style={{
-                background: isConnected ? '#00c87a' : '#ff3d5a',
-                boxShadow: isConnected ? '0 0 8px #00c87a' : '0 0 8px #ff3d5a',
-              }}
-            />
-            {isConnected ? (
-              <span className="text-[#00c87a] font-bold text-[10px]">LIVE</span>
-            ) : (
-              <span className="text-[#ff3d5a] font-bold text-[10px]">OFFLINE</span>
-            )}
-          </div>
-
-          {/* Mute Toggle */}
+        {/* Bottom actions */}
+        <div className="flex flex-col items-center gap-4 w-full">
+          {/* Theme Toggle */}
           <button
-            onClick={toggleMute}
-            className="p-1.5 rounded bg-white/5 transition-colors hover:bg-white/10"
-            title={isMuted ? 'Unmute alerts' : 'Mute alerts'}
+            onClick={toggleTheme}
+            className="p-2.5 rounded-lg text-gray-500 hover:text-[#00f0ff] hover:bg-black/5 dark:hover:bg-white/5 transition-all"
+            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
           >
-            {isMuted ? (
-              <VolumeX size={15} className="text-[#ff3d5a]" />
-            ) : (
-              <Volume2 size={15} className="text-[#00ff96] hover:text-[#00E5FF]" />
-            )}
+            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
 
-          {/* Settings / Gear */}
+          {/* Mute alerts */}
+          <button
+            onClick={toggleMute}
+            className="p-2.5 rounded-lg text-gray-500 hover:text-[#00f0ff] hover:bg-black/5 dark:hover:bg-white/5 transition-all"
+            title={isMuted ? 'Unmute alerts' : 'Mute alerts'}
+          >
+            {isMuted ? <VolumeX size={18} className="text-[#ef4444]" /> : <Volume2 size={18} className="text-[#10b981]" />}
+          </button>
+          
+          {/* Token Config */}
           <button
             onClick={() => {
               setTempToken(token);
               setShowTokenModal(true);
             }}
-            className="p-1.5 rounded bg-white/5 transition-colors hover:bg-white/10"
+            className="p-2.5 rounded-lg text-gray-500 hover:text-[#00f0ff] hover:bg-black/5 dark:hover:bg-white/5 transition-all"
             title="Deriv Token Configuration"
           >
-            <Settings size={15} className="text-white/60 hover:text-[#00E5FF]" />
+            <Settings size={18} />
           </button>
-
+          
+          {/* Logout */}
           <button
             onClick={handleLogout}
-            className="p-1.5 rounded bg-white/5 transition-colors hover:bg-red-500/10"
+            className="p-2.5 rounded-lg text-gray-500 hover:text-[#ef4444] hover:bg-red-500/10 transition-all border border-transparent hover:border-red-500/20"
             title="Logout"
           >
-            <LogOut size={15} className="text-white/60 hover:text-[#ff3d5a]" />
+            <LogOut size={18} />
           </button>
         </div>
-      </header>
+      </aside>
+
+      {/* MAIN CONTENT SPACE */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* ============================================================ */}
+        {/*  TOPBAR                                                      */}
+        {/* ============================================================ */}
+        <header
+          className="flex items-center justify-between px-4 shrink-0 bg-[var(--bg-secondary)]/80 border-b border-[var(--border-color)] gap-2 relative z-30"
+          style={{ height: 50 }}
+        >
+          {/* Left Side: Symbol Selector & Timeframe group */}
+          <div className="flex items-center gap-3">
+            {/* Symbol selector dropdown */}
+            <div className="relative">
+              <button
+                onClick={() => setShowSymbolDropdown(!showSymbolDropdown)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-white/5 border border-white/10 hover:bg-white/10 hover:text-white transition-all text-xs font-mono font-bold text-[#00f0ff]"
+              >
+                <span>{activeInstLabel}</span>
+                <ChevronDown size={12} className={`transition-transform duration-200 ${showSymbolDropdown ? 'rotate-180' : ''}`} />
+              </button>
+              
+              {showSymbolDropdown && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setShowSymbolDropdown(false)} />
+                  <div className="absolute top-full mt-2 left-0 z-50 w-72 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] shadow-2xl glass-panel p-3 flex flex-col gap-2 max-h-[360px]">
+                    <input
+                      type="text"
+                      placeholder="Search symbol..."
+                      value={symbolSearch}
+                      onChange={(e) => setSymbolSearch(e.target.value)}
+                      className="w-full bg-black/30 border border-white/10 rounded px-2.5 py-1.5 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-[#00f0ff] font-mono"
+                      autoFocus
+                    />
+                    
+                    <div className="flex gap-1 border-b border-white/5 pb-1">
+                      {(['all', 'forex', 'synthetic'] as const).map((tab) => (
+                        <button
+                          key={tab}
+                          onClick={() => setSymbolTab(tab)}
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider transition-all ${
+                            symbolTab === tab 
+                              ? 'bg-[#00f0ff]/10 text-[#00f0ff]' 
+                              : 'text-gray-400 hover:text-white hover:bg-white/5'
+                          }`}
+                        >
+                          {tab}
+                        </button>
+                      ))}
+                    </div>
+                    
+                    <div className="flex-1 overflow-y-auto custom-scrollbar space-y-1 pr-0.5 select-none max-h-[220px]">
+                      {filteredInstruments.length === 0 ? (
+                        <div className="text-[10px] text-gray-500 italic text-center py-4">
+                          No matching instruments
+                        </div>
+                      ) : (
+                        filteredInstruments.map((inst) => (
+                          <button
+                            key={inst.symbol}
+                            onClick={() => {
+                              setActiveInstrument(inst.symbol);
+                              setShowSymbolDropdown(false);
+                              setSymbolSearch('');
+                            }}
+                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded transition-all text-left font-mono text-[11px] ${
+                              activeInstrument === inst.symbol
+                                ? 'bg-[#00f0ff]/10 text-[#00f0ff] border border-[#00f0ff]/20 font-bold'
+                                : 'text-gray-300 hover:bg-white/5 hover:text-white border border-transparent'
+                            }`}
+                          >
+                            <span>{inst.label}</span>
+                            <span className="text-[8px] text-gray-500 uppercase tracking-wider font-sans font-bold">
+                              {inst.type}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Timeframe Selector inline button group */}
+            <div className="flex items-center gap-0.5 bg-white/5 p-0.5 rounded border border-white/5">
+              {TIMEFRAMES.map((tf) => (
+                <button
+                  key={tf}
+                  onClick={() => setActiveTimeframe(tf)}
+                  className="px-2 py-0.5 rounded font-mono text-[10px] transition-all"
+                  style={{
+                    background: activeTimeframe === tf ? 'rgba(0, 229, 255, 0.12)' : 'transparent',
+                    color: activeTimeframe === tf ? '#00E5FF' : 'rgba(255, 255, 255, 0.45)',
+                    border: activeTimeframe === tf ? '1px solid rgba(0, 229, 255, 0.25)' : '1px solid transparent',
+                  }}
+                >
+                  {tf}
+                </button>
+              ))}
+            </div>
+
+            {/* Confidence Limit Popover */}
+            <div className="relative">
+              <button
+                onClick={() => setShowConfidenceDropdown(!showConfidenceDropdown)}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-white/5 border border-white/10 text-xs text-gray-300 hover:text-white hover:bg-white/10"
+                title="Confidence Threshold Limit"
+              >
+                <Sliders size={13} className="text-[#00E5FF]" />
+                <span className="hidden lg:inline font-mono text-[11px]">Conf: {confidenceThreshold}%</span>
+              </button>
+              {showConfidenceDropdown && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setShowConfidenceDropdown(false)} />
+                  <div className="absolute top-full mt-2 left-0 z-50 w-52 p-3 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] shadow-xl glass-panel">
+                    <div className="flex justify-between items-center text-[10px] uppercase tracking-wider text-gray-400 mb-2 font-mono">
+                      <span>Confidence Limit</span>
+                      <span className="text-[#00E5FF] font-bold">{confidenceThreshold}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={50}
+                      max={95}
+                      step={5}
+                      value={confidenceThreshold}
+                      onChange={(e) => setConfidenceThreshold(Number(e.target.value))}
+                      className="w-full h-1 bg-white/10 rounded-lg appearance-none cursor-pointer accent-[#00E5FF]"
+                    />
+                    <div className="flex justify-between text-[8px] text-gray-500 font-mono mt-1">
+                      <span>50% (More signals)</span>
+                      <span>95% (Strongest only)</span>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Volume/Audio Control Popover */}
+            <div className="relative">
+              <button
+                onClick={() => setShowVolumeDropdown(!showVolumeDropdown)}
+                className="flex items-center gap-1 px-2 py-1.5 rounded bg-white/5 border border-white/10 text-xs text-gray-300 hover:text-white hover:bg-white/10"
+                title="Audio Settings"
+              >
+                {isMuted ? (
+                  <VolumeX size={13} className="text-[#ef4444]" />
+                ) : (
+                  <Volume2 size={13} className="text-[#10b981]" />
+                )}
+                <span className="hidden lg:inline font-mono text-[11px]">{isMuted ? 'Muted' : `${Math.round(volume * 100)}%`}</span>
+              </button>
+              {showVolumeDropdown && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setShowVolumeDropdown(false)} />
+                  <div className="absolute top-full mt-2 left-0 z-50 w-48 p-3 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] shadow-xl glass-panel">
+                    <div className="flex justify-between items-center text-[10px] uppercase tracking-wider text-gray-400 mb-2 font-mono">
+                      <span>Alert Volume</span>
+                      <span className="text-[#00E5FF] font-bold">{Math.round(volume * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={volume * 100}
+                      onChange={(e) => updateVolume(Number(e.target.value) / 100)}
+                      className="w-full h-1 bg-white/10 rounded-lg appearance-none cursor-pointer accent-[#00E5FF] mb-3"
+                    />
+                    <button
+                      onClick={() => toggleMute()}
+                      className={`w-full py-1 px-2 rounded text-[10px] font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 ${
+                        isMuted 
+                          ? 'bg-red-500/10 hover:bg-red-500/25 border border-red-500/30 text-[#ef4444]' 
+                          : 'bg-green-500/10 hover:bg-green-500/25 border border-green-500/30 text-[#10b981]'
+                      }`}
+                    >
+                      {isMuted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                      {isMuted ? 'Unmute Alerts' : 'Mute Alerts'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Right Stats */}
+          <div className="flex items-center gap-4">
+            {/* Live Bid/Ask (Desktop only) */}
+            <div className="hidden lg:block text-right font-mono text-[10px]">
+              <span className="text-[8px] uppercase tracking-wider text-gray-500 block">Bid / Ask</span>
+              <span className="text-white/80">
+                {bidPrice.toFixed(pricePrecision)} / {askPrice.toFixed(pricePrecision)}
+              </span>
+            </div>
+
+            {/* Price Change (Desktop/Tablet) */}
+            <div className="hidden md:block text-right font-mono text-[10px]">
+              <span className="text-[8px] uppercase tracking-wider text-gray-500 block">Change %</span>
+              <span style={{ color: isChangePositive ? '#10b981' : '#ef4444' }}>
+                {isChangePositive ? '+' : ''}{changePct.toFixed(2)}%
+              </span>
+            </div>
+
+            {/* Balance */}
+            <div className="text-right font-mono text-[10px]">
+              <span className="text-[8px] uppercase tracking-wider text-gray-500 block">Balance</span>
+              <span className="font-semibold text-[#10b981]">
+                {balance !== null ? `$${balance.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—'}
+              </span>
+            </div>
+
+            {/* Volatility State Badge (Topbar) */}
+            {volatilityAnalysis && (
+              <div 
+                className="hidden sm:flex items-center gap-1.5 px-2 py-1 rounded bg-white/5 border border-white/10 text-[10px] font-mono cursor-help"
+                title={`${volatilityAnalysis.explanation} (Confidence: ${volatilityAnalysis.confidence}%)`}
+              >
+                <span className="text-gray-500 uppercase">VOL:</span>
+                <span className={`font-bold px-1.5 py-0.5 rounded-sm text-[9px] ${
+                  volatilityAnalysis.state === 'EXPLOSIVE' ? 'bg-[#ff007f]/10 text-[#ff007f] border border-[#ff007f]/20 shadow-[0_0_6px_rgba(255,0,127,0.2)]' :
+                  volatilityAnalysis.state === 'EXPANDING' ? 'bg-[#b975ff]/10 text-[#b975ff] border border-[#b975ff]/20' :
+                  volatilityAnalysis.state === 'CONTRACTING' ? 'bg-[#f59e0b]/10 text-[#f59e0b] border border-[#f59e0b]/20 shadow-[0_0_6px_rgba(245,158,11,0.2)]' :
+                  volatilityAnalysis.state === 'TRENDING' ? 'bg-[#00E5FF]/10 text-[#00E5FF] border border-[#00E5FF]/20' :
+                  'bg-white/5 text-gray-400 border border-white/5'
+                }`}>
+                  {volatilityAnalysis.state}
+                </span>
+              </div>
+            )}
+
+            {/* Connection dots */}
+            <div className="flex items-center gap-1.5 font-mono text-[10px]">
+              <span
+                className="inline-block w-1.5 h-1.5 rounded-full"
+                style={{
+                  background: isConnected ? '#10b981' : '#ef4444',
+                  boxShadow: isConnected ? '0 0 8px #10b981' : '0 0 8px #ef4444',
+                }}
+              />
+              <span className={`${isConnected ? 'text-[#10b981]' : 'text-[#ef4444]'} font-bold text-[9px] uppercase`}>
+                {isConnected ? 'LIVE' : 'OFFLINE'}
+              </span>
+            </div>
+          </div>
+        </header>
 
       {/* ============================================================ */}
       {/*  MIDDLE WORKSPACE GRID                                       */}
       {/* ============================================================ */}
-      <div className="flex-1 flex min-h-0 workspace-grid">
-        {/* ----- LEFT: STRATEGY PANEL (240px) ----- */}
-        <aside
-          className="w-[240px] shrink-0 flex flex-col overflow-y-auto border-r border-[#0a1a24] bg-[#040c14] strategy-sidebar"
-          style={{ background: 'rgba(4, 12, 20, 0.96)' }}
-        >
-          {/* Section: Strategies List */}
-          <div className="p-3 border-b border-[#0a1a24]">
-            <h3 className="text-[10px] font-bold uppercase tracking-widest text-[#00E5FF] mb-2.5 flex items-center gap-1">
-              <Layers size={11} /> Strategies Active
-            </h3>
-            <div className="space-y-2 strategies-list-container">
-              {STRATEGIES_LIST.map((strat) => {
-                const isActive = activeStrategy === 'ALL' || activeStrategy === strat.shortcode;
-                const isEnabled = enabledStrategies[strat.id];
-                return (
-                  <div
-                    key={strat.id}
-                    onClick={() => setActiveStrategy(strat.shortcode)}
-                    className="group cursor-pointer rounded-lg border p-2 transition-all duration-200"
-                    style={{
-                      background: isActive ? 'rgba(0, 229, 255, 0.03)' : 'rgba(255, 255, 255, 0.01)',
-                      borderColor: isActive ? 'rgba(0, 229, 255, 0.3)' : 'rgba(0, 229, 255, 0.06)',
-                      boxShadow: isActive ? '0 0 10px rgba(0, 229, 255, 0.05)' : 'none',
-                    }}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="font-[Rajdhani,sans-serif] text-xs font-bold text-white/90">
-                        {strat.name}
-                      </span>
-                      <span className="text-[9px] font-mono text-[#00ff96] bg-[#00ff96]/10 px-1 rounded">
-                        {strat.winRate} WR
-                      </span>
-                    </div>
-                    <p className="text-[9.5px] text-gray-500 leading-tight mb-2 group-hover:text-gray-400">
-                      {strat.desc}
-                    </p>
-                    
-                    {/* Toggle row */}
-                    <div className="flex items-center justify-between" onClick={(e) => e.stopPropagation()}>
-                      <span className="text-[9px] uppercase tracking-wider text-gray-500">Scan status</span>
-                      <button
-                        onClick={() =>
-                          setEnabledStrategies((prev) => ({
-                            ...prev,
-                            [strat.id]: !prev[strat.id],
-                          }))
-                        }
-                        className="relative inline-flex h-4 w-8 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none"
-                        style={{
-                          backgroundColor: isEnabled ? '#00c87a' : 'rgba(255, 255, 255, 0.1)',
-                        }}
-                      >
-                        <span
-                          className="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out"
-                          style={{
-                            transform: isEnabled ? 'translateX(16px)' : 'translateX(0px)',
-                          }}
-                        />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Section: Controls & Timeframes */}
-          <div className="p-3 border-b border-[#0a1a24]">
-            <h3 className="text-[10px] font-bold uppercase tracking-widest text-[#00E5FF] mb-2.5 flex items-center gap-1">
-              <Sliders size={11} /> Config Parameters
-            </h3>
-
-            {/* Timeframe selector */}
-            <div className="mb-3">
-              <label className="text-[9px] uppercase tracking-wider text-gray-500 block mb-1">Timeframe</label>
-              <div className="grid grid-cols-3 gap-1">
-                {TIMEFRAMES.map((tf) => (
-                  <button
-                    key={tf}
-                    onClick={() => setActiveTimeframe(tf)}
-                    className="py-1 rounded font-mono text-[10px] border transition-all text-center"
-                    style={{
-                      background: activeTimeframe === tf ? 'rgba(0, 229, 255, 0.12)' : 'transparent',
-                      color: activeTimeframe === tf ? '#00E5FF' : 'rgba(255, 255, 255, 0.45)',
-                      borderColor: activeTimeframe === tf ? 'rgba(0, 229, 255, 0.25)' : 'rgba(255,255,255,0.05)',
-                    }}
-                  >
-                    {tf}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Confidence Slider */}
-            <div>
-              <div className="flex justify-between items-center text-[9px] uppercase tracking-wider text-gray-500 mb-1">
-                <span>Confidence limit</span>
-                <span className="text-[#00E5FF] font-mono font-bold">{confidenceThreshold}%</span>
-              </div>
-              <input
-                type="range"
-                min={50}
-                max={95}
-                step={5}
-                value={confidenceThreshold}
-                onChange={(e) => setConfidenceThreshold(Number(e.target.value))}
-                className="w-full h-1 bg-white/10 rounded-lg appearance-none cursor-pointer accent-[#00E5FF]"
-              />
-            </div>
-
-            {/* Audio Alert Volume Slider */}
-            <div className="mt-3">
-              <div className="flex justify-between items-center text-[9px] uppercase tracking-wider text-gray-500 mb-1">
-                <span>Alert Volume</span>
-                <span className="text-[#00E5FF] font-mono font-bold">{Math.round(volume * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={volume * 100}
-                onChange={(e) => updateVolume(Number(e.target.value) / 100)}
-                className="w-full h-1 bg-white/10 rounded-lg appearance-none cursor-pointer accent-[#00E5FF]"
-              />
-            </div>
-          </div>
-
-          {/* Section: AI Briefing */}
-          <div className="p-3 border-t border-[#0a1a24]">
-            <div
-              className="rounded-lg border p-2.5 relative overflow-hidden bg-white/[0.01] border-white/[0.05]"
-            >
-              <div className="absolute top-2 right-2 flex items-center gap-1.5">
-                <Sparkles size={11} className="text-[#00E5FF] opacity-60 animate-pulse" />
-                <span className="text-[8px] bg-[#00E5FF]/10 text-[#00E5FF] px-1 rounded font-mono uppercase">CLAUDE</span>
-              </div>
-              
-              <h3 className="text-[10px] font-bold uppercase tracking-widest text-[#00E5FF] mb-2.5 flex items-center gap-1 font-[Rajdhani,sans-serif]">
-                <BookOpen size={10} /> AI Market Briefing
-              </h3>
-
-              {!aiAnalysis && !aiLoading && !aiError && (
-                <div className="space-y-2.5 text-[10px]">
-                  <p className="text-gray-400 leading-relaxed">
-                    Generate deep institutional analysis, key support/resistance levels, and optimal setups for <strong className="text-white">{activeInstLabel}</strong> ({activeTimeframe}).
-                  </p>
-                  <button
-                    onClick={runAiAnalysis}
-                    className="w-full py-1.5 px-3 rounded bg-gradient-to-r from-[#00E5FF]/20 to-[#00E5FF]/5 hover:from-[#00E5FF]/30 hover:to-[#00E5FF]/10 border border-[#00E5FF]/30 hover:border-[#00E5FF]/50 text-[#00E5FF] font-bold font-mono tracking-wider transition-all text-[10px]"
-                  >
-                    ⚡ ANALYZE MARKET
-                  </button>
-                </div>
-              )}
-
-              {aiLoading && (
-                <div className="py-4 flex flex-col items-center justify-center gap-2">
-                  <span className="animate-spin inline-block w-5 h-5 border-2 border-[#00E5FF] border-t-transparent rounded-full" />
-                  <span className="text-[10px] text-gray-400 font-mono tracking-widest animate-pulse">SCANNING STRUCTURE...</span>
-                </div>
-              )}
-
-              {aiError && (
-                <div className="space-y-2 text-[10px]">
-                  <div className="rounded bg-red-500/10 border border-red-500/20 p-2 text-red-400 font-mono">
-                    {aiError}
-                  </div>
-                  <button
-                    onClick={runAiAnalysis}
-                    disabled={cooldownRemaining > 0}
-                    className="w-full py-1.5 px-3 rounded bg-red-500/10 hover:bg-red-500/25 border border-red-500/30 text-white font-bold font-mono tracking-wider transition-all text-[10px] disabled:opacity-50"
-                  >
-                    {cooldownRemaining > 0 ? `RETRY IN ${cooldownRemaining}S` : 'RETRY ANALYSIS'}
-                  </button>
-                </div>
-              )}
-
-              {aiAnalysis && !aiLoading && (
-                <div className="space-y-3 text-[10px]">
-                  {/* Bias Header */}
-                  <div className="flex items-center justify-between border-b border-[#0a1a24] pb-2">
-                    <span className="text-gray-500 uppercase tracking-wider text-[9px]">Bias</span>
-                    <div className="flex items-center gap-1.5 font-bold font-mono text-[11px]">
-                      <span
-                        style={{
-                          color:
-                            aiAnalysis.marketBias === 'BULLISH'
-                              ? '#00c87a'
-                              : aiAnalysis.marketBias === 'BEARISH'
-                              ? '#ff3d5a'
-                              : '#f59e0b',
-                        }}
-                      >
-                        {aiAnalysis.marketBias === 'BULLISH' ? '▲ BULLISH' : aiAnalysis.marketBias === 'BEARISH' ? '▼ BEARISH' : '↔ RANGING'}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Bias Reason */}
-                  {aiAnalysis.biasReason && (
-                    <p className="text-gray-400 leading-relaxed italic bg-white/5 border border-white/5 rounded p-1.5 text-[9.5px]">
-                      "{aiAnalysis.biasReason}"
-                    </p>
-                  )}
-
-                  {/* Avoid Advisory */}
-                  {aiAnalysis.avoid && (
-                    <div className="rounded border border-amber-500/20 bg-amber-500/5 p-2 text-amber-400 flex flex-col gap-1">
-                      <div className="flex items-center gap-1 font-bold text-[9px] tracking-wider text-amber-500">
-                        <span>⚠️ AVOID ADVISORY</span>
-                      </div>
-                      <p className="leading-relaxed text-amber-200/90 text-[9.5px]">{aiAnalysis.avoid}</p>
-                    </div>
-                  )}
-
-                  {/* Best Setup Card */}
-                  {aiAnalysis.bestSetup && (
-                    <div className="rounded border border-[#00E5FF]/20 bg-[#00E5FF]/5 p-2 flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between border-b border-[#00E5FF]/10 pb-1">
-                        <span className="font-bold text-[#00E5FF] uppercase tracking-wider text-[9px]">
-                          🎯 {aiAnalysis.bestSetup.strategy}
-                        </span>
-                        <span className="text-[8.5px] font-mono text-[#00ff96] bg-[#00ff96]/10 px-1 rounded">
-                          {aiAnalysis.bestSetup.confidence}%
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-1 text-[9px]">
-                        <div>
-                          <span className="text-gray-500">Action:</span>{' '}
-                          <span
-                            className={
-                              aiAnalysis.bestSetup.type === 'BUY'
-                                ? 'text-[#00c87a] font-bold'
-                                : 'text-[#ff3d5a] font-bold'
-                            }
-                          >
-                            {aiAnalysis.bestSetup.type}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-gray-500">Entry:</span>{' '}
-                          <span className="font-mono text-white">
-                            {aiAnalysis.bestSetup.entry.toFixed(pricePrecision)}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-gray-500">T/P:</span>{' '}
-                          <span className="font-mono text-[#00ff96]">
-                            {aiAnalysis.bestSetup.tp.toFixed(pricePrecision)}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-gray-500">S/L:</span>{' '}
-                          <span className="font-mono text-[#ff3d5a]">
-                            {aiAnalysis.bestSetup.sl.toFixed(pricePrecision)}
-                          </span>
-                        </div>
-                      </div>
-                      {aiAnalysis.bestSetup.confluenceFactors &&
-                        aiAnalysis.bestSetup.confluenceFactors.length > 0 && (
-                          <div className="pt-1 border-t border-[#0a1a24] mt-0.5">
-                            <div className="flex flex-wrap gap-1">
-                              {aiAnalysis.bestSetup.confluenceFactors.map((f: string, i: number) => (
-                                <span key={i} className="bg-white/5 border border-white/5 rounded px-1 py-0.5 text-[8px] text-white/60">
-                                  {f}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                    </div>
-                  )}
-
-                  {/* Refresh / Cooldown Button */}
-                  <div className="pt-1.5">
-                    <button
-                      onClick={runAiAnalysis}
-                      disabled={cooldownRemaining > 0}
-                      className="w-full py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-white font-mono text-[9px] tracking-wider transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {cooldownRemaining > 0 ? `ANALYSIS COOLDOWN (${cooldownRemaining}S)` : '🔄 RE-RUN AI BRIEFING'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Section: Manual Price Alerts */}
-          <div className="p-3 border-t border-[#0a1a24]">
-            <div
-              className="rounded-lg border p-2.5 relative overflow-hidden bg-white/[0.01] border-white/[0.05]"
-            >
-              <h3 className="text-[10px] font-bold uppercase tracking-widest text-[#00E5FF] mb-2.5 flex items-center gap-1 font-[Rajdhani,sans-serif]">
-                <Bell size={10} /> Manual Price Alerts
-              </h3>
-              
-              <form onSubmit={handleAddPriceAlert} className="space-y-2 mb-3">
-                <div className="flex gap-1.5">
-                  <div className="relative flex-1">
-                    <input
-                      type="number"
-                      step="any"
-                      value={alertPriceInput}
-                      onChange={(e) => setAlertPriceInput(e.target.value)}
-                      placeholder={livePrice.toFixed(pricePrecision)}
-                      className="w-full bg-[#040c14] border border-[#0a1a24] rounded px-2 py-1 text-[10px] font-mono text-white placeholder-gray-600 focus:outline-none focus:border-[#00E5FF]/50"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setAlertPriceInput(livePrice.toFixed(pricePrecision))}
-                      className="absolute right-1.5 top-1.5 text-[8px] bg-white/5 hover:bg-white/10 text-[#00E5FF] px-1 rounded font-mono pointer-events-auto"
-                      title="Use live price"
-                    >
-                      LIVE
-                    </button>
-                  </div>
-                  <select
-                    value={alertDirectionInput}
-                    onChange={(e) => setAlertDirectionInput(e.target.value as any)}
-                    className="bg-[#040c14] border border-[#0a1a24] rounded px-1.5 py-1 text-[10px] font-mono text-white focus:outline-none focus:border-[#00E5FF]/50"
-                  >
-                    <option value="above">≥ Above</option>
-                    <option value="below">≤ Below</option>
-                  </select>
-                  <button
-                    type="submit"
-                    className="px-2.5 py-1 rounded bg-[#00E5FF]/15 hover:bg-[#00E5FF]/25 border border-[#00E5FF]/30 text-[#00E5FF] font-bold text-[10px] transition-all"
-                  >
-                    +
-                  </button>
-                </div>
-              </form>
-
-              {/* Alerts List */}
-              <div className="space-y-1.5 max-h-[120px] overflow-y-auto scrollbar-none custom-scrollbar">
-                {priceAlerts.filter((a) => a.instrument === activeInstrument).length === 0 ? (
-                  <div className="text-[9px] text-gray-500 italic text-center py-1">
-                    No active alerts for {activeInstLabel}
-                  </div>
-                ) : (
-                  priceAlerts
-                    .filter((a) => a.instrument === activeInstrument)
-                    .map((alert) => (
-                      <div
-                        key={alert.id}
-                        className="flex items-center justify-between bg-white/5 border border-white/5 rounded px-2 py-1 text-[9.5px] font-mono"
-                      >
-                        <span className="flex items-center gap-1">
-                          <span className={alert.direction === 'above' ? 'text-[#00c87a]' : 'text-[#ff3d5a]'}>
-                            {alert.direction === 'above' ? '▲' : '▼'}
-                          </span>
-                          <span className="text-gray-400">Target:</span>
-                          <strong className="text-white/90">{alert.targetPrice.toFixed(pricePrecision)}</strong>
-                        </span>
-                        <button
-                          onClick={() => handleDeletePriceAlert(alert.id)}
-                          className="text-gray-500 hover:text-[#ff3d5a] transition-colors"
-                          title="Delete alert"
-                        >
-                          <Trash2 size={10} />
-                        </button>
-                      </div>
-                    ))
-                )}
-              </div>
-            </div>
-          </div>
-        </aside>
-
-        {/* ----- RIGHT: CHART & SIGNAL BAR ----- */}
-        <div className="flex-1 flex flex-col min-h-0 border-r border-[#0a1a24] chart-column">
+      <div className="flex-1 flex min-h-0 relative workspace-grid">
+        {/* ----- MAIN: CHART & SIGNAL BAR ----- */}
+        <div className="flex-1 flex flex-col min-h-0 min-w-0 border-r border-[var(--border-color)] chart-column">
           {/* Chart Area */}
-          <div className="flex-1 relative min-h-0 bg-[#040c14]/40 chart-container">
+          <div className="flex-1 relative min-h-0 min-w-0 overflow-hidden bg-[var(--bg-tertiary)]/40 chart-container">
             {candles.length === 0 ? (
-              <div className="absolute inset-0 flex flex-col justify-between p-6 bg-[#040c14] animate-pulse">
+              <div className="absolute inset-0 flex flex-col justify-between p-6 bg-[var(--bg-tertiary)] animate-pulse">
                 <div className="flex justify-between items-center">
-                  <div className="h-4 w-32 bg-white/5 rounded" />
+                  <div className="h-4 w-32 bg-black/5 dark:bg-white/5 rounded" />
                   <div className="h-4 w-48 bg-white/5 rounded" />
                 </div>
                 {/* Simulated bars */}
@@ -1601,26 +1845,37 @@ export default function DashboardPage() {
                 activeStrategy={activeStrategy}
                 keyLevels={aiAnalysis?.keyLevels}
                 priceAlerts={priceAlerts.filter(a => a.instrument === activeInstrument)}
+                theme={theme}
+                structureShifts={marketStructure?.shifts}
+                orderBlocks={orderBlocks}
+                fvgs={fvgs}
+                activeInstrument={activeInstrument}
+                activeTimeframe={activeTimeframe}
               />
             )}
           </div>
 
-          {/* Signal Bar */}
+          {/* Signal Bar / Market Status */}
           <div
-            className="h-20 shrink-0 border-t border-[#0a1a24] flex flex-col justify-center px-4"
-            style={{ background: 'rgba(10, 26, 36, 0.75)' }}
+            className="h-20 shrink-0 border-t border-[var(--border-color)] bg-[var(--bg-secondary)]/90 flex flex-col justify-center px-4"
           >
             {latestSignal ? (
               <div className="flex flex-col justify-center h-full">
                 {/* Top Info Line */}
                 <div className="flex items-center justify-between mb-1.5">
-                  <div className="flex items-center gap-4 text-xs font-mono">
+                  <div className="flex items-center gap-6 text-xs font-mono">
+                    <div>
+                      <span className="text-gray-500 text-[9px] uppercase tracking-wider block">Market Status</span>
+                      <span className="text-[#10b981] font-bold text-[11px] uppercase tracking-wider animate-pulse">CONFIRMED</span>
+                    </div>
+                    
                     <span
-                      className="inline-flex items-center gap-1 font-bold animate-pulse-arrow"
+                      className="inline-flex items-center gap-1 font-bold font-display"
                       style={{ color: latestSignal.type === 'BUY' ? '#00c87a' : '#ff3d5a' }}
                     >
                       {latestSignal.type === 'BUY' ? '▲ BUY' : '▼ SELL'}
                     </span>
+                    
                     <span className="font-semibold text-white/90">{latestSignal.instrument}</span>
                     <span className="text-gray-500">|</span>
                     <span>ENTRY: <strong className="text-white/90">{latestSignal.entryPrice.toFixed(pricePrecision)}</strong></span>
@@ -1628,43 +1883,105 @@ export default function DashboardPage() {
                     <span>SL: <strong className="text-[#ff3d5a]">{latestSignal.stopLoss.toFixed(pricePrecision)}</strong></span>
                     <span className="text-gray-500">|</span>
                     <span>RR: <strong className="text-[#00E5FF]">1:{latestSignal.rrRatio.toFixed(1)}</strong></span>
+                    
                     <span className="text-gray-500">|</span>
-                    <div className="flex items-center gap-2">
-                      <span>CONFLUENCE:</span>
+                    <div className="flex items-center gap-2 relative group">
                       <span
-                        className="font-bold rounded px-1.5 py-0.5 text-[10px] tracking-wider"
+                        className="font-bold rounded px-2 py-0.5 text-[10px] tracking-wider cursor-help transition-all hover:bg-white/5"
                         style={{
-                          backgroundColor: latestSignal.tier === 'ELITE' ? '#ff3d5a20' : '#f59e0b20',
-                          color: latestSignal.tier === 'ELITE' ? '#ff3d5a' : '#f59e0b',
-                          border: latestSignal.tier === 'ELITE' ? '1px solid #ff3d5a35' : '1px solid #f59e0b35',
-                          boxShadow: latestSignal.tier === 'ELITE' ? '0 0 10px rgba(255, 61, 90, 0.4)' : 'none',
-                          textShadow: latestSignal.tier === 'ELITE' ? '0 0 4px #ff3d5a' : 'none',
+                          backgroundColor: latestSignal.grade === 'A+' ? 'rgba(16, 185, 129, 0.2)' : 
+                                           latestSignal.grade === 'A' ? 'rgba(59, 130, 246, 0.2)' : 
+                                           latestSignal.grade === 'B' ? 'rgba(245, 158, 11, 0.2)' : 
+                                           'rgba(156, 163, 175, 0.2)',
+                          color: latestSignal.grade === 'A+' ? '#10b981' : 
+                                 latestSignal.grade === 'A' ? '#3b82f6' : 
+                                 latestSignal.grade === 'B' ? '#f59e0b' : 
+                                 '#9ca3af',
+                          border: latestSignal.grade === 'A+' ? '1px solid rgba(16, 185, 129, 0.4)' : 
+                                  latestSignal.grade === 'A' ? '1px solid rgba(59, 130, 246, 0.4)' : 
+                                  latestSignal.grade === 'B' ? '1px solid rgba(245, 158, 11, 0.4)' : 
+                                  '1px solid rgba(156, 163, 175, 0.4)',
+                          boxShadow: latestSignal.grade === 'A+' ? '0 0 12px rgba(16, 185, 129, 0.4)' : 'none',
+                          textShadow: latestSignal.grade === 'A+' ? '0 0 4px #10b981' : 'none',
                         }}
                       >
-                        {latestSignal.confluenceScore}/100 🔴 {latestSignal.tier}
+                        GRADE {latestSignal.grade || 'C'} ({latestSignal.confluenceScore}/100) 🛈
                       </span>
-                    </div>
-                  </div>
 
-                  {/* Actions buttons */}
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => openExecutionModal('BUY', true)}
-                      className="px-3 py-1 bg-[#00c87a] hover:bg-[#00c87a]/85 text-white text-xs font-bold uppercase rounded tracking-wider transition-all"
-                    >
-                      EXECUTE BUY
-                    </button>
-                    <button
-                      onClick={() => openExecutionModal('SELL', true)}
-                      className="px-3 py-1 bg-[#ff3d5a] hover:bg-[#ff3d5a]/85 text-white text-xs font-bold uppercase rounded tracking-wider transition-all"
-                    >
-                      EXECUTE SELL
-                    </button>
+                      {/* Drop-up details panel for Confluence IQ */}
+                      <div className="absolute bottom-full left-0 mb-2 w-64 bg-black/95 border border-[#00ff96]/30 p-2.5 rounded shadow-2xl transition-all duration-200 scale-95 opacity-0 pointer-events-none group-hover:scale-100 group-hover:opacity-100 group-hover:pointer-events-auto z-50 font-mono text-[9px] text-gray-300 space-y-1.5">
+                        <div className="text-[10px] font-bold text-white border-b border-white/10 pb-1.5 flex justify-between items-center">
+                          <span>THORIX CONFLUENCE IQ</span>
+                          <span className="text-[#00ff96] px-1 rounded bg-[#00ff96]/10 text-[9px]">
+                            {latestSignal.confluenceScore}%
+                          </span>
+                        </div>
+                        <div className="space-y-1.5 max-h-[180px] overflow-y-auto pr-0.5">
+                          {latestSignal.penalties && latestSignal.penalties.map((pen: any, pIdx: number) => {
+                            const isBonus = pen.deduction < 0;
+                            const score = isBonus ? Math.abs(pen.deduction) : 0;
+                            
+                            let maxScore = 15;
+                            const factorLower = pen.factor.toLowerCase();
+                            if (factorLower.includes('trend')) maxScore = 15;
+                            else if (factorLower.includes('bos') || factorLower.includes('structure (bos)')) maxScore = 15;
+                            else if (factorLower.includes('choch') || factorLower.includes('character (choch)')) maxScore = 15;
+                            else if (factorLower.includes('liquidity')) maxScore = 20;
+                            else if (factorLower.includes('order block')) maxScore = 15;
+                            else if (factorLower.includes('fvg') || factorLower.includes('imbalance')) maxScore = 10;
+                            else if (factorLower.includes('volatility')) maxScore = 5;
+                            else if (factorLower.includes('momentum')) maxScore = 5;
+                            else if (factorLower.includes('rr') || factorLower.includes('ratio')) maxScore = 100;
+
+                            const pct = (score / maxScore) * 100;
+                            
+                            return (
+                              <div key={pIdx} className="space-y-0.5">
+                                <div className="flex justify-between items-center text-[7.5px]">
+                                  <span className="text-white/95 font-medium">{pen.factor.replace(' Missing', '')}</span>
+                                  <span className={score > 0 ? "text-[#00c87a] font-bold" : "text-gray-500"}>
+                                    {score}/{maxScore}
+                                  </span>
+                                </div>
+                                <div className="w-full bg-white/5 h-0.5 rounded overflow-hidden">
+                                  <div 
+                                    className={`h-full rounded ${score === maxScore ? 'bg-[#00c87a]' : score > 0 ? 'bg-amber-500' : 'bg-red-500/10'}`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="text-[7px] text-gray-500 border-t border-white/5 pt-1.5 leading-snug">
+                          Hover to view live factor metrics. Setup criteria fully verified.
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
                 {/* Factors tags */}
                 <div className="flex items-center gap-1.5 flex-wrap">
+                  {mtfConfluence && (
+                    <>
+                      <span className="inline-flex items-center rounded bg-[#00E5FF]/10 px-2 py-0.5 text-[9px] font-mono text-[#00E5FF] border border-[#00E5FF]/20 font-bold">
+                        REGIME: {mtfConfluence.marketRegime}
+                      </span>
+                      <span className="inline-flex items-center rounded bg-purple-500/10 px-2 py-0.5 text-[9px] font-mono text-purple-400 border border-purple-500/20 font-bold">
+                        BIAS: {mtfConfluence.biasStrength}
+                      </span>
+                    </>
+                  )}
+                  {latestSignal.tradeReadiness && (
+                    <span className={`inline-flex items-center rounded px-2 py-0.5 text-[9px] font-mono font-bold border ${
+                      latestSignal.tradeReadiness === 'READY' ? 'bg-[#10b981]/15 text-[#10b981] border-[#10b981]/30 shadow-[0_0_8px_#10b98133]' :
+                      latestSignal.tradeReadiness === 'NEAR_READY' ? 'bg-amber-500/15 text-amber-500 border-amber-500/30' :
+                      'bg-gray-500/15 text-gray-400 border-gray-500/30'
+                    }`}>
+                      READINESS: {latestSignal.tradeReadinessScore}% ({latestSignal.tradeReadiness})
+                    </span>
+                  )}
                   {latestSignal.confluenceFactors.map((factor: string, idx: number) => (
                     <span
                       key={idx}
@@ -1677,90 +1994,1128 @@ export default function DashboardPage() {
               </div>
             ) : (
               <div className="flex items-center justify-between text-xs text-gray-500 font-mono">
-                <div className="flex items-center gap-2">
-                  <span className="relative flex h-2 w-2">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00E5FF]/40 opacity-75" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-[#00E5FF]/40" />
-                  </span>
-                  <span className="uppercase tracking-widest text-gray-400">No active signal — monitoring market structure...</span>
-                </div>
-                {/* Manual overrides */}
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => openExecutionModal('BUY', false)}
-                    className="px-3 py-1 bg-[#00c87a]/20 hover:bg-[#00c87a]/30 border border-[#00c87a]/40 text-[#00c87a] text-xs font-bold uppercase rounded tracking-wider transition-all"
-                  >
-                    MANUAL BUY
-                  </button>
-                  <button
-                    onClick={() => openExecutionModal('SELL', false)}
-                    className="px-3 py-1 bg-[#ff3d5a]/20 hover:bg-[#ff3d5a]/30 border border-[#ff3d5a]/40 text-[#ff3d5a] text-xs font-bold uppercase rounded tracking-wider transition-all"
-                  >
-                    MANUAL SELL
-                  </button>
+                <div className="flex items-center gap-6">
+                  <div>
+                    <span className="text-gray-500 text-[9px] uppercase tracking-wider block">Market Status</span>
+                    <span className="text-amber-500 font-bold text-[11px] uppercase tracking-wider animate-pulse">WAIT</span>
+                  </div>
+                  
+                  <div className="flex items-center gap-2">
+                    <span className="relative flex h-2 w-2">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-500/40 opacity-75" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
+                    </span>
+                    <span className="uppercase tracking-widest text-amber-500/90 font-bold">WAIT // High-confluence threshold not met. Rejection Engine active.</span>
+                  </div>
                 </div>
               </div>
             )}
           </div>
+        </div>
+
+        {/* ----- RIGHT: TABBED UTILITY PANEL ----- */}
+        <aside 
+          className={`shrink-0 flex flex-col bg-[var(--bg-secondary)] hud-sidebar transition-all duration-300 ease-in-out z-40 absolute md:relative right-12 md:right-0 top-0 bottom-0 h-full max-w-[calc(100vw-104px)] ${
+            showRightSidebar 
+              ? 'w-[320px] min-w-[280px] border-l border-[var(--border-color)] opacity-100' 
+              : 'w-0 min-w-0 border-l-0 opacity-0 pointer-events-none'
+          }`}
+        >
+          {/* Header area of Right Panel with close button */}
+          <div className="flex items-center justify-between p-3 border-b border-[var(--border-color)] shrink-0">
+            <h3 className="text-[10px] font-bold uppercase tracking-widest text-[#00E5FF] flex items-center gap-1 font-display">
+              {activeRightTab === 'hud' && (
+                <>
+                  <Shield size={11} className="text-[#00E5FF]" /> SMC Quantitative HUD
+                </>
+              )}
+              {activeRightTab === 'rejections' && (
+                <>
+                  <Terminal size={11} className="text-[#ef4444]" /> Thorix Rejections
+                </>
+              )}
+              {activeRightTab === 'ai' && (
+                <>
+                  <Sparkles size={11} className="text-[#00E5FF]" /> AI Market Briefing
+                </>
+              )}
+              {activeRightTab === 'alerts' && (
+                <>
+                  <Bell size={11} className="text-[#00E5FF]" /> Price Alerts
+                </>
+              )}
+            </h3>
+            <button
+              onClick={() => setShowRightSidebar(false)}
+              className="p-1 rounded hover:bg-white/10 text-gray-500 hover:text-white transition-colors"
+              title="Close panel"
+            >
+              <X size={12} />
+            </button>
+          </div>
+
+          {/* Scrollable panel body */}
+          <div className="flex-1 overflow-y-auto custom-scrollbar min-h-0">
+            {activeRightTab === 'hud' && (
+              <div className="p-3 space-y-3.5">
+                {/* Market Trend Bias */}
+                <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5">
+                  <div className="flex justify-between items-center mb-1.5">
+                    <span className="text-[10px] text-gray-500 uppercase font-mono">Market Bias</span>
+                    <span className={`text-[10px] font-bold font-mono px-2 py-0.5 rounded-full ${
+                      marketStructure?.trend === 'BULLISH' ? 'bg-[#10b981]/15 text-[#10b981] border border-[#10b981]/30 shadow-[0_0_8px_#10b98133]' :
+                      marketStructure?.trend === 'BEARISH' ? 'bg-[#ef4444]/15 text-[#ef4444] border border-[#ef4444]/30 shadow-[0_0_8px_#ef444433]' :
+                      'bg-gray-500/15 text-gray-400 border border-gray-500/30'
+                    }`}>
+                      {marketStructure?.trend || 'NEUTRAL'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center text-[9px] font-mono text-gray-500">
+                    <span>Last BOS: {marketStructure?.lastBOSIndex !== null && marketStructure?.lastBOSIndex !== undefined ? `Bar #${marketStructure.lastBOSIndex}` : 'None'}</span>
+                    <span>Last CHoCH: {marketStructure?.lastCHoCHIndex !== null && marketStructure?.lastCHoCHIndex !== undefined ? `Bar #${marketStructure.lastCHoCHIndex}` : 'None'}</span>
+                  </div>
+                </div>
+
+                {/* Confirmed Structure Shifts Feed */}
+                {marketStructure?.shifts && marketStructure.shifts.length > 0 && (
+                  <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5 animate-fade-in">
+                    <div className="flex justify-between items-center mb-1.5 border-b border-white/5 pb-1">
+                      <span className="text-[10px] text-gray-500 uppercase font-mono font-bold tracking-wider">Confirmed Shifts</span>
+                      <span className="text-[8px] font-mono text-[#00E5FF] bg-[#00E5FF]/10 px-1.5 py-0.5 rounded border border-[#00E5FF]/20">
+                        SMC
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 max-h-[85px] overflow-y-auto scrollbar-none custom-scrollbar">
+                      {marketStructure.shifts.slice(-3).reverse().map((shift, idx) => {
+                        const isBullish = shift.type.startsWith('BULLISH');
+                        const isChoch = shift.type.endsWith('CHOCH');
+                        return (
+                          <div key={idx} className="flex justify-between items-center text-[9.5px] font-mono">
+                            <span className="flex items-center gap-1.5">
+                              <span className={isBullish ? 'text-[#00c87a]' : 'text-[#ff3d5a]'}>
+                                {isBullish ? '▲' : '▼'}
+                              </span>
+                              <span className="text-white/80 font-bold">{isChoch ? 'CHOCH' : 'BOS'}</span>
+                            </span>
+                            <span className="text-gray-400">
+                              @{shift.price.toFixed(pricePrecision)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Dealing Range Position */}
+                {marketStructure?.dealingRange ? (
+                  <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5">
+                    <div className="flex justify-between text-[10px] uppercase font-mono text-gray-500 mb-1">
+                      <span>SMC Dealing Range</span>
+                      <span className={marketStructure.dealingRange.zone === 'DISCOUNT' ? 'text-[#10b981] font-bold text-[9px]' : marketStructure.dealingRange.zone === 'PREMIUM' ? 'text-[#ef4444] font-bold text-[9px]' : 'text-gray-400 font-bold text-[9px]'}>
+                        {marketStructure.dealingRange.zone}
+                      </span>
+                    </div>
+                    
+                    {/* Visual position bar */}
+                    <div className="relative h-2 w-full bg-white/10 rounded overflow-hidden my-2 flex">
+                      {/* Discount Zone (Green, left 50%) */}
+                      <div className="w-1/2 h-full bg-[#10b981]/20 border-r border-white/10" />
+                      {/* Premium Zone (Red, right 50%) */}
+                      <div className="w-1/2 h-full bg-[#ef4444]/20" />
+                      
+                      {/* Cursor Indicator */}
+                      <div 
+                        className="absolute top-0 bottom-0 w-1 bg-white shadow-[0_0_4px_white] transition-all duration-300"
+                        style={{ left: `${marketStructure.dealingRange.currentPosition * 100}%` }}
+                      />
+                    </div>
+                    
+                    <div className="flex justify-between text-[8px] font-mono text-gray-500">
+                      <span>DISCOUNT (BUY)</span>
+                      <span>PREMIUM (SELL)</span>
+                    </div>
+                    <div className="flex justify-between text-[9px] font-mono text-white/70 mt-1">
+                      <span>Low: {marketStructure.dealingRange.low.toFixed(pricePrecision)}</span>
+                      <span>High: {marketStructure.dealingRange.high.toFixed(pricePrecision)}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5 text-center text-[10px] text-gray-500 italic">
+                    Awaiting swing point validation...
+                  </div>
+                )}
+
+                {/* Volatility Intelligence Card */}
+                {volatilityAnalysis && (
+                  <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5 space-y-2.5">
+                    <div className="flex justify-between items-center border-b border-white/5 pb-1.5">
+                      <span className="text-[10px] text-gray-500 uppercase font-mono font-bold tracking-wider">Volatility Intelligence</span>
+                      <span className="text-[8px] font-mono text-[#00E5FF] bg-[#00E5FF]/10 px-1.5 py-0.5 rounded border border-[#00E5FF]/20 font-bold">
+                        ENGINE
+                      </span>
+                    </div>
+
+                    {/* Active State & Confidence */}
+                    <div className="flex justify-between items-center">
+                      <span className={`text-[10px] font-bold font-mono px-2 py-0.5 rounded-full ${
+                        volatilityAnalysis.state === 'EXPLOSIVE' ? 'bg-[#ff007f]/15 text-[#ff007f] border border-[#ff007f]/30 shadow-[0_0_8px_#ff007f33] animate-pulse' :
+                        volatilityAnalysis.state === 'EXPANDING' ? 'bg-[#b975ff]/15 text-[#b975ff] border border-[#b975ff]/30 shadow-[0_0_8px_#b975ff33]' :
+                        volatilityAnalysis.state === 'CONTRACTING' ? 'bg-[#f59e0b]/15 text-[#f59e0b] border border-[#f59e0b]/30 shadow-[0_0_8px_#f59e0b33]' :
+                        volatilityAnalysis.state === 'TRENDING' ? 'bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/30 shadow-[0_0_8px_#00E5FF33]' :
+                        'bg-gray-500/15 text-gray-400 border border-gray-500/30'
+                      }`}>
+                        {volatilityAnalysis.state}
+                      </span>
+                      <div className="text-right font-mono text-[10px]">
+                        <span className="text-gray-500 text-[8px] uppercase tracking-wider block">Confidence</span>
+                        <span className="text-[#00E5FF] font-bold">{volatilityAnalysis.confidence}%</span>
+                      </div>
+                    </div>
+
+                    {/* Explanation */}
+                    <p className="text-[9px] text-gray-400 leading-relaxed font-mono bg-white/[0.01] p-1.5 rounded border border-white/5">
+                      {volatilityAnalysis.explanation}
+                    </p>
+
+                    {/* Progress Metrics */}
+                    <div className="space-y-2">
+                      {/* Volatility Score */}
+                      <div className="space-y-0.5">
+                        <div className="flex justify-between text-[9px] font-mono text-gray-400">
+                          <span>Volatility Score</span>
+                          <span className="text-white font-bold">{volatilityAnalysis.volatilityScore}</span>
+                        </div>
+                        <div className="w-full bg-white/10 h-1.5 rounded overflow-hidden">
+                          <div 
+                            className="h-full rounded transition-all duration-300"
+                            style={{ 
+                              width: `${volatilityAnalysis.volatilityScore}%`,
+                              background: 'linear-gradient(90deg, #00E5FF 0%, #0088FF 100%)'
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Momentum Score */}
+                      <div className="space-y-0.5">
+                        <div className="flex justify-between text-[9px] font-mono text-gray-400">
+                          <span>Momentum Score</span>
+                          <span className="text-white font-bold">{volatilityAnalysis.momentumScore}</span>
+                        </div>
+                        <div className="w-full bg-white/10 h-1.5 rounded overflow-hidden">
+                          <div 
+                            className="h-full rounded transition-all duration-300"
+                            style={{ 
+                              width: `${volatilityAnalysis.momentumScore}%`,
+                              background: 'linear-gradient(90deg, #b975ff 0%, #ff007f 100%)'
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Impulse Strength */}
+                      <div className="space-y-0.5">
+                        <div className="flex justify-between text-[9px] font-mono text-gray-400">
+                          <span>Impulse Strength</span>
+                          <span className="text-white font-bold">{volatilityAnalysis.impulseStrength}</span>
+                        </div>
+                        <div className="w-full bg-white/10 h-1.5 rounded overflow-hidden">
+                          <div 
+                            className="h-full rounded transition-all duration-300"
+                            style={{ 
+                              width: `${volatilityAnalysis.impulseStrength}%`,
+                              background: 'linear-gradient(90deg, #00c87a 0%, #00E5FF 100%)'
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Spike Probability Card */}
+                {spikeAnalysis && (
+                  <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5 space-y-2.5">
+                    <div className="flex justify-between items-center border-b border-white/5 pb-1.5">
+                      <span className="text-[10px] text-gray-500 uppercase font-mono font-bold tracking-wider">Spike Probability</span>
+                      <span className="text-[8px] font-mono text-[#ff3d5a] bg-[#ff3d5a]/10 px-1.5 py-0.5 rounded border border-[#ff3d5a]/20 font-bold animate-pulse">
+                        SPIKE ENGINE
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3">
+                      {/* Left: Radial Progress */}
+                      <div className="relative flex-shrink-0 w-12 h-12">
+                        <svg className="w-12 h-12 transform -rotate-90">
+                          <circle
+                            cx="24"
+                            cy="24"
+                            r="20"
+                            className="text-white/10"
+                            strokeWidth="3.5"
+                            stroke="currentColor"
+                            fill="transparent"
+                          />
+                          <circle
+                            cx="24"
+                            cy="24"
+                            r="20"
+                            className="transition-all duration-500 ease-out"
+                            strokeWidth="3.5"
+                            strokeDasharray={125.6}
+                            strokeDashoffset={125.6 - (125.6 * spikeAnalysis.score) / 100}
+                            strokeLinecap="round"
+                            stroke={
+                              spikeAnalysis.probability === 'VERY HIGH' ? '#ff3d5a' :
+                              spikeAnalysis.probability === 'HIGH' ? '#ff9100' :
+                              spikeAnalysis.probability === 'MODERATE' ? '#ffc400' :
+                              '#00E5FF'
+                            }
+                            fill="transparent"
+                          />
+                        </svg>
+                        <div className="absolute inset-0 flex items-center justify-center font-mono text-[9px] font-bold text-white/90">
+                          {spikeAnalysis.score}%
+                        </div>
+                      </div>
+
+                      {/* Right: Probability Badge & Target level */}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className={`text-[10px] font-bold font-mono px-2 py-0.5 rounded-full ${
+                            spikeAnalysis.probability === 'VERY HIGH' ? 'bg-[#ff3d5a]/15 text-[#ff3d5a] border border-[#ff3d5a]/30 shadow-[0_0_8px_#ff3d5a33] animate-pulse' :
+                            spikeAnalysis.probability === 'HIGH' ? 'bg-[#ff9100]/15 text-[#ff9100] border border-[#ff9100]/30 shadow-[0_0_8px_#ff910033]' :
+                            spikeAnalysis.probability === 'MODERATE' ? 'bg-[#ffc400]/15 text-[#ffc400] border border-[#ffc400]/30' :
+                            'bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/30'
+                          }`}>
+                            {spikeAnalysis.probability}
+                          </span>
+                        </div>
+                        {spikeAnalysis.targetPrice ? (
+                          <div className="text-[9px] font-mono text-gray-400 mt-1">
+                            Target Price: <span className="text-white font-bold">{spikeAnalysis.targetPrice.toFixed(pricePrecision)}</span>
+                          </div>
+                        ) : (
+                          <div className="text-[9px] font-mono text-gray-500 mt-1 italic">
+                            No target price.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Description Explanation */}
+                    <p className="text-[9px] text-gray-400 leading-relaxed font-mono bg-white/[0.01] p-1.5 rounded border border-white/5">
+                      {spikeAnalysis.explanation}
+                    </p>
+
+                    {/* Factors list */}
+                    {spikeAnalysis.factors.length > 0 && (
+                      <div className="space-y-1.5 border-t border-white/5 pt-2">
+                        {spikeAnalysis.factors.map((f, idx) => (
+                          <div key={idx} className="flex justify-between items-start text-[8.5px] font-mono leading-tight">
+                            <span className="text-gray-400 shrink-0">{f.name}:</span>
+                            <span className="text-right text-white/90 pl-2">
+                              {f.score > 0 ? (
+                                <span className={f.score >= f.maxScore * 0.7 ? 'text-[#00c87a] font-bold' : 'text-amber-500 font-bold'}>
+                                  +{f.score} pts
+                                </span>
+                              ) : (
+                                <span className="text-gray-500">0 pts</span>
+                              )}
+                              <span className="text-gray-500 block text-[7.5px] max-w-[160px] truncate" title={f.details}>
+                                {f.details}
+                              </span>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Multi-Timeframe Confluence Card */}
+                {mtfConfluence && (
+                  <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5 space-y-2.5 animate-fade-in">
+                    <div className="flex justify-between items-center border-b border-white/5 pb-1.5">
+                      <span className="text-[10px] text-gray-500 uppercase font-mono font-bold tracking-wider">Timeframe Confluence</span>
+                      <span className="text-[8px] font-mono text-[#00f0ff] bg-[#00f0ff]/10 px-1.5 py-0.5 rounded border border-[#00f0ff]/20 font-bold">
+                        MTF ENGINE
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3">
+                      {/* Left: SVG Progress circle */}
+                      <div className="relative flex-shrink-0 w-12 h-12">
+                        <svg className="w-12 h-12 transform -rotate-90">
+                          <circle
+                            cx="24"
+                            cy="24"
+                            r="20"
+                            className="text-white/10"
+                            strokeWidth="3.5"
+                            stroke="currentColor"
+                            fill="transparent"
+                          />
+                          <circle
+                            cx="24"
+                            cy="24"
+                            r="20"
+                            className="transition-all duration-500 ease-out"
+                            strokeWidth="3.5"
+                            strokeDasharray={125.6}
+                            strokeDashoffset={125.6 - (125.6 * mtfConfluence.alignmentScore) / 100}
+                            strokeLinecap="round"
+                            stroke={
+                              mtfConfluence.alignmentScore >= 80 ? '#00c87a' :
+                              mtfConfluence.alignmentScore >= 60 ? '#00E5FF' :
+                              mtfConfluence.alignmentScore >= 40 ? '#ff9100' :
+                              '#ff3d5a'
+                            }
+                            fill="transparent"
+                          />
+                        </svg>
+                        <div className="absolute inset-0 flex items-center justify-center font-mono text-[9px] font-bold text-white/90">
+                          {mtfConfluence.alignmentScore}%
+                        </div>
+                      </div>
+
+                      {/* Right: Macro Bias Badge */}
+                      <div className="flex-1 min-w-0">
+                        <span className="text-gray-500 text-[8px] uppercase tracking-wider block font-mono">Macro Bias</span>
+                        <span className={`text-[10px] font-bold font-mono px-2 py-0.5 rounded-full ${
+                          mtfConfluence.dominantMTFBias === 'Bullish' ? 'bg-[#10b981]/15 text-[#10b981] border border-[#10b981]/30 shadow-[0_0_8px_#10b98133]' :
+                          mtfConfluence.dominantMTFBias === 'Bearish' ? 'bg-[#ef4444]/15 text-[#ef4444] border border-[#ef4444]/30 shadow-[0_0_8px_#ef444433]' :
+                          'bg-gray-500/15 text-gray-400 border border-gray-500/30'
+                        }`}>
+                          {mtfConfluence.dominantMTFBias.toUpperCase()}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Summary Metrics Grid */}
+                    <div className="grid grid-cols-2 gap-1.5 bg-white/[0.01] p-2 rounded border border-white/5 font-mono text-[9px]">
+                      <div>
+                        <span className="text-gray-500 text-[7.5px] uppercase block">Bias Strength</span>
+                        <span className={`font-bold ${
+                          mtfConfluence.biasStrength === 'EXTREME' ? 'text-[#ff3d5a]' :
+                          mtfConfluence.biasStrength === 'STRONG' ? 'text-[#00c87a]' :
+                          mtfConfluence.biasStrength === 'MODERATE' ? 'text-[#00E5FF]' :
+                          'text-gray-400'
+                        }`}>
+                          {mtfConfluence.biasStrength}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 text-[7.5px] uppercase block">Market Regime</span>
+                        <span className="font-bold text-white/95">{mtfConfluence.marketRegime}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 text-[7.5px] uppercase block">Spread / Agreement</span>
+                        <span className="text-white/90">
+                          {mtfConfluence.confidenceSpread} pts ({mtfConfluence.agreementPercentage}%)
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 text-[7.5px] uppercase block">Verdict</span>
+                        <span className={`font-bold ${
+                          mtfConfluence.mtfVerdict === 'Trade' ? 'text-[#00c87a]' : 'text-[#ff3d5a]'
+                        }`}>
+                          {mtfConfluence.mtfVerdict}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Explanation */}
+                    <p className="text-[9px] text-gray-400 leading-relaxed font-mono bg-white/[0.01] p-1.5 rounded border border-white/5">
+                      {mtfConfluence.explanation}
+                    </p>
+
+                    {/* Timeframe List States */}
+                    <div className="space-y-2.5 border-t border-white/5 pt-2">
+                      {['1d', '4h', '1h', '15m', '5m'].map((tf) => {
+                        const detail = mtfConfluence.timeframeStates[tf];
+                        if (!detail) return null;
+                        
+                        const label = tf === '1d' ? 'Daily' : tf.toUpperCase();
+                        
+                        return (
+                          <div key={tf} className="space-y-1 border-b border-white/[0.02] pb-1.5 last:border-0 last:pb-0">
+                            <div className="flex justify-between items-center text-[9px] font-mono">
+                              <span className="text-gray-400 font-bold">{label}</span>
+                              <span className={`px-1.5 py-0.2 rounded text-[7.5px] font-bold border ${
+                                detail.state === 'BULLISH' ? 'bg-[#10b981]/10 text-[#10b981] border-[#10b981]/20' :
+                                detail.state === 'BEARISH' ? 'bg-[#ef4444]/10 text-[#ef4444] border-[#ef4444]/20' :
+                                detail.state === 'PULLBACK' ? 'bg-[#ff9100]/10 text-[#ff9100] border-[#ff9100]/20' :
+                                detail.state === 'REVERSAL' ? 'bg-[#c72cff]/10 text-[#c72cff] border-[#c72cff]/20 animate-pulse' :
+                                'bg-white/5 text-gray-400 border-white/10'
+                              }`}>
+                                {detail.state}
+                              </span>
+                            </div>
+                            
+                            {/* Dual Score Progress Bar */}
+                            <div className="flex items-center gap-1.5 text-[7px] text-gray-500 font-mono">
+                              <span className="w-6 text-right text-[#00c87a]">{detail.bullishScore}</span>
+                              <div className="flex-1 h-1 bg-white/5 rounded overflow-hidden flex">
+                                <div 
+                                  className="bg-[#00c87a] h-full transition-all duration-300"
+                                  style={{ width: `${(detail.bullishScore / (detail.bullishScore + detail.bearishScore || 1)) * 100}%` }}
+                                />
+                                <div 
+                                  className="bg-[#ff3d5a] h-full transition-all duration-300"
+                                  style={{ width: `${(detail.bearishScore / (detail.bullishScore + detail.bearishScore || 1)) * 100}%` }}
+                                />
+                              </div>
+                              <span className="w-6 text-left text-[#ff3d5a]">{detail.bearishScore}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Conflict Zones Alerts */}
+                    {mtfConfluence.conflictZones.length > 0 && (
+                      <div className="border-t border-white/5 pt-2 space-y-1.5">
+                        <span className="text-[8px] text-gray-500 uppercase font-mono font-bold block">Active Conflicts ({mtfConfluence.conflictLevel})</span>
+                        <div className="flex flex-col gap-1">
+                          {mtfConfluence.conflictZones.slice(0, 3).map((zone, idx) => (
+                            <div key={idx} className="flex justify-between items-center bg-white/[0.02] border border-white/5 text-[8.5px] font-mono px-1.5 py-0.5 rounded">
+                              <span className="text-gray-300 truncate max-w-[140px]" title={zone.description}>
+                                ⚠️ {zone.description}
+                              </span>
+                              <span className={`text-[7px] font-bold px-1 rounded ${
+                                zone.conflictLevel === 'High' ? 'bg-[#ff3d5a]/20 text-[#ff3d5a]' :
+                                zone.conflictLevel === 'Medium' ? 'bg-amber-500/20 text-amber-500' :
+                                'bg-gray-500/20 text-gray-400'
+                              }`}>
+                                {zone.conflictLevel}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Active Institutional OB Zones */}
+                {orderBlocks && orderBlocks.filter(ob => !ob.isExhausted && (ob.rank === 'INSTITUTIONAL' || ob.rank === 'STRONG')).length > 0 && (
+                  <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5">
+                    <div className="flex justify-between items-center mb-1.5 border-b border-white/5 pb-1">
+                      <span className="text-[10px] text-gray-500 uppercase font-mono font-bold tracking-wider">Active OB Zones</span>
+                      <span className="text-[8px] font-mono text-[#00c87a] bg-[#00c87a]/10 px-1.5 py-0.5 rounded border border-[#00c87a]/20 font-bold">
+                        SMC
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 max-h-[120px] overflow-y-auto scrollbar-none custom-scrollbar">
+                      {orderBlocks
+                        .filter(ob => !ob.isExhausted && (ob.rank === 'INSTITUTIONAL' || ob.rank === 'STRONG'))
+                        .slice(0, 5)
+                        .map((ob, idx) => {
+                          const isBull = ob.type === 'BULLISH';
+                          return (
+                            <div key={idx} className="flex justify-between items-center text-[9px] font-mono">
+                              <span className="flex items-center gap-1">
+                                <span className={isBull ? 'text-[#10b981] font-bold text-[8px]' : 'text-[#ef4444] font-bold text-[8px]'}>
+                                  {isBull ? '▲' : '▼'}
+                                </span>
+                                <span className="text-white/80 font-bold">{ob.type === 'BULLISH' ? 'BULL' : 'BEAR'}</span>
+                                <span className={`text-[7px] font-bold px-1 rounded ${
+                                  ob.rank === 'INSTITUTIONAL' ? 'bg-[#c72cff]/15 text-[#c72cff] border border-[#c72cff]/20' : 'bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/20'
+                                }`}>
+                                  {ob.rank === 'INSTITUTIONAL' ? 'INST' : 'STRG'}
+                                </span>
+                              </span>
+                              <span className="text-gray-400">
+                                {ob.bottom.toFixed(pricePrecision)}-{ob.top.toFixed(pricePrecision)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Active Imbalances (FVG) Feed */}
+                {fvgs && fvgs.filter(f => f.status === 'OPEN' || f.status === 'PARTIAL').length > 0 && (
+                  <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5 mt-2">
+                    <div className="flex justify-between items-center mb-1.5 border-b border-white/5 pb-1">
+                      <span className="text-[10px] text-gray-500 uppercase font-mono font-bold tracking-wider">Active Imbalances (FVG)</span>
+                      <span className="text-[8px] font-mono text-[#00f0ff] bg-[#00f0ff]/10 px-1.5 py-0.5 rounded border border-[#00f0ff]/20 font-bold animate-pulse">
+                        IMBALANCE
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 max-h-[120px] overflow-y-auto scrollbar-none custom-scrollbar">
+                      {fvgs
+                        .filter(f => f.status === 'OPEN' || f.status === 'PARTIAL')
+                        .sort((a, b) => b.score - a.score)
+                        .slice(0, 5)
+                        .map((f, idx) => {
+                          const isBull = f.type === 'BULLISH';
+                          return (
+                            <div key={idx} className="flex justify-between items-center text-[9px] font-mono">
+                              <span className="flex items-center gap-1">
+                                <span className={isBull ? 'text-[#00f0ff] font-bold text-[8px]' : 'text-[#c72cff] font-bold text-[8px]'}>
+                                  {isBull ? '▲' : '▼'}
+                                </span>
+                                <span className="text-white/80 font-bold">{f.type === 'BULLISH' ? 'BULL' : 'BEAR'}</span>
+                                <span className={`text-[7px] font-bold px-1 rounded ${
+                                  f.status === 'OPEN' ? 'bg-[#00c87a]/15 text-[#00c87a] border border-[#00c87a]/20' : 'bg-amber-500/15 text-amber-500 border border-amber-500/20'
+                                }`}>
+                                  {f.status === 'OPEN' ? 'OPEN' : 'PART'}
+                                </span>
+                              </span>
+                              <span className="text-gray-400">
+                                {f.bottom.toFixed(pricePrecision)}-{f.top.toFixed(pricePrecision)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeRightTab === 'rejections' && (
+              <div className="p-3 space-y-2 pb-8">
+                {rejections.length === 0 ? (
+                  <div className="h-48 flex flex-col items-center justify-center text-center p-4">
+                    <span className="relative flex h-2 w-2 mb-2">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#10b981]/40 opacity-75" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-[#10b981]" />
+                    </span>
+                    <p className="text-[10px] text-gray-500 font-mono uppercase tracking-wider">
+                      Rejection Engine Monitoring...
+                    </p>
+                    <p className="text-[9px] text-gray-600 mt-1 leading-relaxed">
+                      Weak setups will be auto-rejected and logged here with explainable reasons.
+                    </p>
+                  </div>
+                ) : (
+                  rejections.map((rej, index) => (
+                    <div 
+                      key={rej.setupId || index} 
+                      className="bg-black/35 dark:bg-white/[0.01] border border-red-900/20 hover:border-red-900/40 rounded p-2.5 transition-all font-mono text-[10px] animate-fade-in"
+                    >
+                      <div className="flex justify-between items-center mb-1">
+                        <span className={`font-bold ${rej.type === 'BUY' ? 'text-[#10b981]' : 'text-[#ef4444]'}`}>
+                          {rej.type} Setup Rejected
+                        </span>
+                        <span className="text-[9px] bg-red-500/10 text-[#ef4444] border border-[#ef4444]/20 px-1 rounded font-bold">
+                          {rej.score}/100
+                        </span>
+                      </div>
+                      <div className="text-gray-400 text-[9px] mb-1.5 flex justify-between">
+                        <span>Strategy: {rej.strategy}</span>
+                        <span>Entry: {rej.entry.toFixed(pricePrecision)}</span>
+                      </div>
+
+                      {rej.dominantMTFBias && (
+                        <div className="flex flex-wrap gap-1 mb-1.5 text-[7.5px] font-mono font-bold">
+                          <span className="bg-[#00E5FF]/10 text-[#00E5FF] border border-[#00E5FF]/20 px-1 py-0.2 rounded">
+                            Regime: {rej.marketRegime}
+                          </span>
+                          <span className="bg-purple-500/10 text-purple-400 border border-purple-500/20 px-1 py-0.2 rounded">
+                            Bias: {rej.biasStrength}
+                          </span>
+                          <span className={`px-1 py-0.2 rounded border ${
+                            rej.tradeReadiness === 'READY' ? 'bg-[#10b981]/15 text-[#10b981] border-[#10b981]/30' :
+                            rej.tradeReadiness === 'NEAR_READY' ? 'bg-amber-500/15 text-amber-500 border-amber-500/30' :
+                            'bg-gray-500/15 text-gray-400 border-gray-500/30'
+                          }`}>
+                            Readiness: {rej.tradeReadinessScore}% ({rej.tradeReadiness})
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Graded Rejection Reasons */}
+                      {rej.rejectionReasons && rej.rejectionReasons.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mb-1.5">
+                          {rej.rejectionReasons.map((reason, rIdx) => (
+                            <span key={rIdx} className="bg-red-500/10 text-[#ef4444] border border-[#ef4444]/25 px-1.5 py-0.5 rounded text-[8.5px] font-bold">
+                              {reason}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      
+                      {/* Confluence breakdown list */}
+                      <div className="space-y-2 bg-black/35 border border-white/5 p-2 rounded text-[8.5px] text-gray-300 leading-tight">
+                        <div className="text-[7.5px] font-bold text-gray-400 uppercase tracking-wider border-b border-white/5 pb-1 mb-1.5 flex justify-between">
+                          <span>Confluence IQ Component</span>
+                          <span>Score</span>
+                        </div>
+                        {rej.penalties.map((pen, pIdx) => {
+                          const isBonus = pen.deduction < 0;
+                          const score = isBonus ? Math.abs(pen.deduction) : 0;
+                          
+                          let maxScore = 15;
+                          const factorLower = pen.factor.toLowerCase();
+                          if (factorLower.includes('trend')) maxScore = 15;
+                          else if (factorLower.includes('bos') || factorLower.includes('structure (bos)')) maxScore = 15;
+                          else if (factorLower.includes('choch') || factorLower.includes('character (choch)')) maxScore = 15;
+                          else if (factorLower.includes('liquidity')) maxScore = 20;
+                          else if (factorLower.includes('order block')) maxScore = 15;
+                          else if (factorLower.includes('fvg') || factorLower.includes('imbalance')) maxScore = 10;
+                          else if (factorLower.includes('volatility')) maxScore = 5;
+                          else if (factorLower.includes('momentum')) maxScore = 5;
+                          else if (factorLower.includes('rr') || factorLower.includes('ratio')) maxScore = 100;
+                          
+                          const pct = (score / maxScore) * 100;
+                          
+                          return (
+                            <div key={pIdx} className="space-y-1 pb-1 border-b border-white/[0.03] last:border-0 last:pb-0">
+                              <div className="flex justify-between items-center text-[8px] font-mono">
+                                <div className="flex items-center gap-1.5">
+                                  <span className={score > 0 ? "text-[#00c87a] font-bold" : "text-[#ff3d5a]"}>
+                                    {score > 0 ? '✓' : '✗'}
+                                  </span>
+                                  <span className="text-white/80 font-medium">{pen.factor.replace(' Missing', '')}</span>
+                                </div>
+                                <span className={score > 0 ? "text-[#00c87a] font-bold" : "text-[#ff3d5a]"}>
+                                  {score}/{maxScore} pts
+                                </span>
+                              </div>
+                              <div className="w-full bg-white/5 h-1 rounded overflow-hidden">
+                                <div 
+                                  className={`h-full rounded transition-all duration-300 ${
+                                    score === maxScore ? 'bg-[#00c87a]' : score > 0 ? 'bg-amber-500' : 'bg-red-500/20'
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                              <div className="text-[7.5px] text-gray-500 font-mono leading-relaxed pl-3">
+                                {pen.details}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="text-right text-[8px] text-gray-600 mt-1">
+                        {new Date(rej.timestamp * 1000).toLocaleTimeString()}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {activeRightTab === 'ai' && (
+              <div className="p-3">
+                <div className="rounded-lg border p-2.5 relative overflow-hidden bg-white/[0.01] border-white/[0.05]">
+                  <div className="absolute top-2 right-2 flex items-center gap-1.5">
+                    <Sparkles size={11} className="text-[#00E5FF] opacity-60 animate-pulse" />
+                    <span className="text-[8px] bg-[#00E5FF]/10 text-[#00E5FF] px-1 rounded font-mono uppercase">CLAUDE</span>
+                  </div>
+                  
+                  <h3 className="text-[10px] font-bold uppercase tracking-widest text-[#00E5FF] mb-2.5 flex items-center gap-1 font-display">
+                    <BookOpen size={10} /> AI Market Briefing
+                  </h3>
+
+                  {!aiAnalysis && !aiLoading && !aiError && (
+                    <div className="space-y-2.5 text-[10px]">
+                      <p className="text-gray-400 leading-relaxed">
+                        Generate deep institutional analysis, key support/resistance levels, and optimal setups for <strong className="text-white">{activeInstLabel}</strong> ({activeTimeframe}).
+                      </p>
+                      <button
+                        onClick={runAiAnalysis}
+                        className="w-full py-1.5 px-3 rounded bg-gradient-to-r from-[#00E5FF]/20 to-[#00E5FF]/5 hover:from-[#00E5FF]/30 hover:to-[#00E5FF]/10 border border-[#00E5FF]/30 hover:border-[#00E5FF]/50 text-[#00E5FF] font-bold font-mono tracking-wider transition-all text-[10px]"
+                      >
+                        ⚡ ANALYZE MARKET
+                      </button>
+                    </div>
+                  )}
+
+                  {aiLoading && (
+                    <div className="py-4 flex flex-col items-center justify-center gap-2">
+                      <span className="animate-spin inline-block w-5 h-5 border-2 border-[#00E5FF] border-t-transparent rounded-full" />
+                      <span className="text-[10px] text-gray-400 font-mono tracking-widest animate-pulse">SCANNING STRUCTURE...</span>
+                    </div>
+                  )}
+
+                  {aiError && (
+                    <div className="space-y-2 text-[10px]">
+                      <div className="rounded bg-red-500/10 border border-red-500/20 p-2 text-red-400 font-mono">
+                        {aiError}
+                      </div>
+                      <button
+                        onClick={runAiAnalysis}
+                        disabled={cooldownRemaining > 0}
+                        className="w-full py-1.5 px-3 rounded bg-red-500/10 hover:bg-red-500/25 border border-red-500/30 text-white font-bold font-mono tracking-wider transition-all text-[10px] disabled:opacity-50"
+                      >
+                        {cooldownRemaining > 0 ? `RETRY IN ${cooldownRemaining}S` : 'RETRY ANALYSIS'}
+                      </button>
+                    </div>
+                  )}
+
+                  {aiAnalysis && !aiLoading && (
+                    <div className="space-y-3 text-[10px]">
+                      <div className="flex items-center justify-between border-b border-[#0a1a24] pb-2">
+                        <span className="text-gray-500 uppercase tracking-wider text-[9px]">Bias</span>
+                        <div className="flex items-center gap-1.5 font-bold font-mono text-[11px]">
+                          <span
+                            style={{
+                              color:
+                                aiAnalysis.marketBias === 'BULLISH'
+                                  ? '#00c87a'
+                                  : aiAnalysis.marketBias === 'BEARISH'
+                                  ? '#ff3d5a'
+                                  : '#f59e0b',
+                            }}
+                          >
+                            {aiAnalysis.marketBias === 'BULLISH' ? '▲ BULLISH' : aiAnalysis.marketBias === 'BEARISH' ? '▼ BEARISH' : '↔ RANGING'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {aiAnalysis.biasReason && (
+                        <p className="text-gray-400 leading-relaxed italic bg-white/5 border border-white/5 rounded p-1.5 text-[9.5px]">
+                          "{aiAnalysis.biasReason}"
+                        </p>
+                      )}
+
+                      {aiAnalysis.avoid && (
+                        <div className="rounded border border-amber-500/20 bg-amber-500/5 p-2 text-amber-400 flex flex-col gap-1">
+                          <div className="flex items-center gap-1 font-bold text-[9px] tracking-wider text-amber-500">
+                            <span>⚠️ AVOID ADVISORY</span>
+                          </div>
+                          <p className="leading-relaxed text-amber-200/90 text-[9.5px]">{aiAnalysis.avoid}</p>
+                        </div>
+                      )}
+
+                      {aiAnalysis.bestSetup && (
+                        <div className="rounded border border-[#00E5FF]/20 bg-[#00E5FF]/5 p-2 flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between border-b border-[#00E5FF]/10 pb-1">
+                            <span className="font-bold text-[#00E5FF] uppercase tracking-wider text-[9px]">
+                              🎯 {aiAnalysis.bestSetup.strategy}
+                            </span>
+                            <span className="text-[8.5px] font-mono text-[#00ff96] bg-[#00ff96]/10 px-1 rounded">
+                              {aiAnalysis.bestSetup.confidence}%
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1 text-[9px]">
+                            <div>
+                              <span className="text-gray-500">Action:</span>{' '}
+                              <span
+                                className={
+                                  aiAnalysis.bestSetup.type === 'BUY'
+                                    ? 'text-[#00c87a] font-bold'
+                                    : 'text-[#ff3d5a] font-bold'
+                                }
+                              >
+                                {aiAnalysis.bestSetup.type}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-gray-500">Entry:</span>{' '}
+                              <span className="font-mono text-white">
+                                {aiAnalysis.bestSetup.entry.toFixed(pricePrecision)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-gray-500">T/P:</span>{' '}
+                              <span className="font-mono text-[#00ff96]">
+                                {aiAnalysis.bestSetup.tp.toFixed(pricePrecision)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-gray-500">S/L:</span>{' '}
+                              <span className="font-mono text-[#ff3d5a]">
+                                {aiAnalysis.bestSetup.sl.toFixed(pricePrecision)}
+                              </span>
+                            </div>
+                          </div>
+                          {aiAnalysis.bestSetup.confluenceFactors &&
+                            aiAnalysis.bestSetup.confluenceFactors.length > 0 && (
+                              <div className="pt-1 border-t border-[#0a1a24] mt-0.5">
+                                <div className="flex flex-wrap gap-1">
+                                  {aiAnalysis.bestSetup.confluenceFactors.map((f: string, i: number) => (
+                                    <span key={i} className="bg-white/5 border border-white/5 rounded px-1 py-0.5 text-[8px] text-white/60">
+                                      {f}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                        </div>
+                      )}
+
+                      <div className="pt-1.5">
+                        <button
+                          onClick={runAiAnalysis}
+                          disabled={cooldownRemaining > 0}
+                          className="w-full py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-white font-mono text-[9px] tracking-wider transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          {cooldownRemaining > 0 ? `ANALYSIS COOLDOWN (${cooldownRemaining}S)` : '🔄 RE-RUN AI BRIEFING'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activeRightTab === 'alerts' && (
+              <div className="p-3 space-y-3">
+                <div className="rounded-lg border p-2.5 relative overflow-hidden bg-white/[0.01] border-white/[0.05]">
+                  <h3 className="text-[10px] font-bold uppercase tracking-widest text-[#00E5FF] mb-2.5 flex items-center gap-1 font-display">
+                    <Bell size={10} /> Create Price Alert
+                  </h3>
+                  
+                  <form onSubmit={handleAddPriceAlert} className="space-y-2 mb-3">
+                    <div className="flex gap-1.5">
+                      <div className="relative flex-1">
+                        <input
+                          type="number"
+                          step="any"
+                          value={alertPriceInput}
+                          onChange={(e) => setAlertPriceInput(e.target.value)}
+                          placeholder={livePrice.toFixed(pricePrecision)}
+                          className="w-full bg-[#040c14] border border-[#0a1a24] rounded px-2 py-1 text-[10px] font-mono text-white placeholder-gray-600 focus:outline-none focus:border-[#00E5FF]/50"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setAlertPriceInput(livePrice.toFixed(pricePrecision))}
+                          className="absolute right-1.5 top-1.5 text-[8px] bg-white/5 hover:bg-white/10 text-[#00E5FF] px-1 rounded font-mono pointer-events-auto"
+                          title="Use live price"
+                        >
+                          LIVE
+                        </button>
+                      </div>
+                      <select
+                        value={alertDirectionInput}
+                        onChange={(e) => setAlertDirectionInput(e.target.value as any)}
+                        className="bg-[#040c14] border border-[#0a1a24] rounded px-1.5 py-1 text-[10px] font-mono text-white focus:outline-none focus:border-[#00E5FF]/50"
+                      >
+                        <option value="above">≥ Above</option>
+                        <option value="below">≤ Below</option>
+                      </select>
+                      <button
+                        type="submit"
+                        className="px-2.5 py-1 rounded bg-[#00E5FF]/15 hover:bg-[#00E5FF]/25 border border-[#00E5FF]/30 text-[#00E5FF] font-bold text-[10px] transition-all"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Alerts List */}
+                  <div className="space-y-1.5 max-h-[180px] overflow-y-auto scrollbar-none custom-scrollbar">
+                    {priceAlerts.filter((a) => a.instrument === activeInstrument).length === 0 ? (
+                      <div className="text-[9px] text-gray-500 italic text-center py-1">
+                        No active alerts for {activeInstLabel}
+                      </div>
+                    ) : (
+                      priceAlerts
+                        .filter((a) => a.instrument === activeInstrument)
+                        .map((alert) => (
+                          <div
+                            key={alert.id}
+                            className="flex items-center justify-between bg-white/5 border border-white/5 rounded px-2 py-1 text-[9.5px] font-mono"
+                          >
+                            <span className="flex items-center gap-1">
+                              <span className={alert.direction === 'above' ? 'text-[#00c87a]' : 'text-[#ff3d5a]'}>
+                                {alert.direction === 'above' ? '▲' : '▼'}
+                              </span>
+                              <span className="text-gray-400">Target:</span>
+                              <strong className="text-white/90">{alert.targetPrice.toFixed(pricePrecision)}</strong>
+                            </span>
+                            <button
+                              onClick={() => handleDeletePriceAlert(alert.id)}
+                              className="text-gray-500 hover:text-[#ff3d5a] transition-colors"
+                              title="Delete alert"
+                            >
+                              <Trash2 size={10} />
+                            </button>
+                          </div>
+                        ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* ----- FAR RIGHT: VERTICAL RAIL TABS ----- */}
+        <div className="w-12 shrink-0 bg-[var(--bg-secondary)] border-l border-[var(--border-color)] flex flex-col items-center py-4 gap-4 z-30 select-none">
+          <button
+            onClick={() => handleRightTabClick('hud')}
+            className={`p-2 rounded-lg transition-all ${
+              showRightSidebar && activeRightTab === 'hud'
+                ? 'text-[#00f0ff] bg-white/5 shadow-[0_0_8px_rgba(0,240,255,0.15)] border border-[#00f0ff]/20'
+                : 'text-gray-500 hover:text-white hover:bg-white/5 border border-transparent'
+            }`}
+            title="SMC HUD Indicator"
+          >
+            <Shield size={18} />
+          </button>
+          
+          <button
+            onClick={() => handleRightTabClick('rejections')}
+            className={`p-2 rounded-lg transition-all ${
+              showRightSidebar && activeRightTab === 'rejections'
+                ? 'text-[#ef4444] bg-white/5 shadow-[0_0_8px_rgba(239,68,68,0.15)] border border-[#ef4444]/20'
+                : 'text-gray-500 hover:text-white hover:bg-white/5 border border-transparent'
+            }`}
+            title="Thorix Rejections Feed"
+          >
+            <Terminal size={18} />
+          </button>
+
+          <button
+            onClick={() => handleRightTabClick('ai')}
+            className={`p-2 rounded-lg transition-all ${
+              showRightSidebar && activeRightTab === 'ai'
+                ? 'text-[#00f0ff] bg-white/5 shadow-[0_0_8px_rgba(0,240,255,0.15)] border border-[#00f0ff]/20'
+                : 'text-gray-500 hover:text-white hover:bg-white/5 border border-transparent'
+            }`}
+            title="AI Market Briefing"
+          >
+            <Sparkles size={18} />
+          </button>
+
+          <button
+            onClick={() => handleRightTabClick('alerts')}
+            className={`p-2 rounded-lg transition-all ${
+              showRightSidebar && activeRightTab === 'alerts'
+                ? 'text-[#00f0ff] bg-white/5 shadow-[0_0_8px_rgba(0,240,255,0.15)] border border-[#00f0ff]/20'
+                : 'text-gray-500 hover:text-white hover:bg-white/5 border border-transparent'
+            }`}
+            title="Price Alerts"
+          >
+            <Bell size={18} />
+          </button>
         </div>
       </div>
 
       {/* ============================================================ */}
       {/*  BOTTOM PANEL (Tabs)                                         */}
       {/* ============================================================ */}
+      {/* Resizable Divider Handle */}
+      {showBottomPanel && (
+        <div
+          onMouseDown={startResizing}
+          className="h-3 hover:bg-[#00f0ff]/20 cursor-row-resize transition-all w-full shrink-0 relative z-20 group flex items-center justify-center border-t border-b border-black/20"
+          title="Drag to resize panel height"
+        >
+          <div className="w-16 h-1 rounded bg-white/10 group-hover:bg-[#00f0ff]/50 transition-colors" />
+          <div className="absolute inset-x-0 top-0 h-[1.5px] bg-[#00f0ff] opacity-0 group-hover:opacity-100 transition-opacity" />
+        </div>
+      )}
+
       <footer
-        className="h-60 shrink-0 border-t border-[#0a1a24] bg-[#040c14]/90 flex flex-col min-w-0 bottom-panel"
-        style={{ background: 'rgba(4, 12, 20, 0.97)' }}
+        className={`shrink-0 border-t border-[var(--border-color)] bg-[var(--bg-secondary)]/85 backdrop-blur-md flex flex-col min-w-0 bottom-panel ${
+          isDragging ? '' : 'transition-all duration-300 ease-in-out'
+        }`}
+        style={{ height: showBottomPanel ? bottomPanelHeight : 36 }}
       >
         {/* Navigation Tabs */}
-        <div className="flex items-center justify-between border-b border-[#0a1a24] px-4 shrink-0">
+        <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 shrink-0 bg-[var(--bg-tertiary)]/65" style={{ height: 36 }}>
           <div className="flex items-center gap-1">
             <button
-              onClick={() => setActiveTab('positions')}
-              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-[Rajdhani,sans-serif]"
+              onClick={() => {
+                if (showBottomPanel && activeTab === 'positions') {
+                  toggleBottomPanel();
+                } else {
+                  setActiveTab('positions');
+                  if (!showBottomPanel) toggleBottomPanel();
+                }
+              }}
+              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display"
               style={{
-                borderColor: activeTab === 'positions' ? '#00E5FF' : 'transparent',
-                color: activeTab === 'positions' ? '#00E5FF' : 'rgba(255,255,255,0.4)',
+                borderColor: activeTab === 'positions' ? 'var(--accent-cyan)' : 'transparent',
+                color: activeTab === 'positions' ? '#ffffff' : 'rgba(255,255,255,0.4)',
+                textShadow: activeTab === 'positions' ? '0 0 8px rgba(0, 240, 255, 0.4)' : 'none',
               }}
             >
               Open Positions ({openPositions.length})
             </button>
             <button
-              onClick={() => setActiveTab('history')}
-              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-[Rajdhani,sans-serif]"
+              onClick={() => {
+                if (showBottomPanel && activeTab === 'history') {
+                  toggleBottomPanel();
+                } else {
+                  setActiveTab('history');
+                  if (!showBottomPanel) toggleBottomPanel();
+                }
+              }}
+              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display"
               style={{
-                borderColor: activeTab === 'history' ? '#00E5FF' : 'transparent',
-                color: activeTab === 'history' ? '#00E5FF' : 'rgba(255,255,255,0.4)',
+                borderColor: activeTab === 'history' ? 'var(--accent-cyan)' : 'transparent',
+                color: activeTab === 'history' ? '#ffffff' : 'rgba(255,255,255,0.4)',
+                textShadow: activeTab === 'history' ? '0 0 8px rgba(0, 240, 255, 0.4)' : 'none',
               }}
             >
-              Signal History ({signals.length})
+              Setup History ({signals.length})
             </button>
             <button
-              onClick={() => setActiveTab('stats')}
-              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-[Rajdhani,sans-serif]"
+              onClick={() => {
+                if (showBottomPanel && activeTab === 'stats') {
+                  toggleBottomPanel();
+                } else {
+                  setActiveTab('stats');
+                  if (!showBottomPanel) toggleBottomPanel();
+                }
+              }}
+              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display"
               style={{
-                borderColor: activeTab === 'stats' ? '#00E5FF' : 'transparent',
-                color: activeTab === 'stats' ? '#00E5FF' : 'rgba(255,255,255,0.4)',
+                borderColor: activeTab === 'stats' ? 'var(--accent-cyan)' : 'transparent',
+                color: activeTab === 'stats' ? '#ffffff' : 'rgba(255,255,255,0.4)',
+                textShadow: activeTab === 'stats' ? '0 0 8px rgba(0, 240, 255, 0.4)' : 'none',
               }}
             >
-              Statistics Dashboard
+              Statistics
+            </button>
+            <button
+              onClick={() => {
+                if (showBottomPanel && activeTab === 'terminal') {
+                  toggleBottomPanel();
+                } else {
+                  setActiveTab('terminal');
+                  if (!showBottomPanel) toggleBottomPanel();
+                }
+              }}
+              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display flex items-center gap-1.5"
+              style={{
+                borderColor: activeTab === 'terminal' ? 'var(--accent-cyan)' : 'transparent',
+                color: activeTab === 'terminal' ? '#ffffff' : 'rgba(255,255,255,0.4)',
+                textShadow: activeTab === 'terminal' ? '0 0 8px rgba(0, 240, 255, 0.4)' : 'none',
+              }}
+            >
+              <Terminal size={12} className={activeTab === 'terminal' ? 'text-[#00f0ff]' : 'text-gray-500'} /> CLI Terminal
             </button>
           </div>
 
-          <div className="flex items-center gap-2 font-mono text-[11px] text-gray-500">
-            <Clock size={11} /> Real-Time Updates active
+          <div className="flex items-center gap-4 font-mono text-[10px] text-gray-500">
+            <div className="flex items-center gap-2">
+              <Clock size={11} /> Real-Time Updates active
+            </div>
+            <button
+              onClick={toggleBottomPanel}
+              className="p-1 rounded hover:bg-white/10 hover:text-white transition-colors"
+              title={showBottomPanel ? "Collapse panel [Alt + B]" : "Expand panel [Alt + B]"}
+            >
+              <ChevronDown 
+                size={14} 
+                className={`transition-transform duration-300 ${showBottomPanel ? 'rotate-0' : 'rotate-180'}`} 
+              />
+            </button>
           </div>
         </div>
 
         {/* Tab Content */}
-        <div className="flex-1 overflow-y-auto custom-scrollbar p-3 min-h-0">
+        {showBottomPanel && (
+          <div className="flex-1 overflow-y-auto custom-scrollbar p-3 min-h-0">
           {activeTab === 'positions' && (
             <div className="h-full">
               {positionsLoading && openPositions.length === 0 ? (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left font-mono text-xs border-collapse">
                     <thead>
-                      <tr className="border-b border-[#0a1a24] text-gray-500 text-[10px] uppercase tracking-wider">
+                      <tr className="border-b border-white/5 text-gray-500 text-[10px] uppercase tracking-wider">
                         <th className="pb-2">Contract ID</th>
                         <th className="pb-2">Instrument</th>
                         <th className="pb-2">Type</th>
@@ -1773,15 +3128,15 @@ export default function DashboardPage() {
                     </thead>
                     <tbody>
                       {Array.from({ length: 3 }).map((_, i) => (
-                        <tr key={i} className="animate-pulse opacity-50 border-b border-[#0a1a24]">
-                          <td className="py-2.5"><div className="h-3 w-16 bg-white/10 rounded animate-pulse" /></td>
-                          <td className="py-2.5"><div className="h-3 w-20 bg-white/10 rounded animate-pulse" /></td>
-                          <td className="py-2.5"><div className="h-3 w-12 bg-white/10 rounded animate-pulse" /></td>
-                          <td className="py-2.5"><div className="h-3 w-16 bg-white/10 rounded animate-pulse" /></td>
-                          <td className="py-2.5"><div className="h-3 w-16 bg-white/10 rounded animate-pulse" /></td>
-                          <td className="py-2.5 text-right"><div className="h-3 w-12 bg-white/10 rounded ml-auto animate-pulse" /></td>
-                          <td className="py-2.5 text-right"><div className="h-3 w-12 bg-white/10 rounded ml-auto animate-pulse" /></td>
-                          <td className="py-2.5 text-right"><div className="h-3 w-14 bg-white/10 rounded ml-auto animate-pulse" /></td>
+                        <tr key={i} className="animate-pulse opacity-50 border-b border-white/5">
+                          <td className="py-2.5"><div className="h-3 w-16 bg-white/5 rounded animate-pulse" /></td>
+                          <td className="py-2.5"><div className="h-3 w-20 bg-white/5 rounded animate-pulse" /></td>
+                          <td className="py-2.5"><div className="h-3 w-12 bg-white/5 rounded animate-pulse" /></td>
+                          <td className="py-2.5"><div className="h-3 w-16 bg-white/5 rounded animate-pulse" /></td>
+                          <td className="py-2.5"><div className="h-3 w-16 bg-white/5 rounded animate-pulse" /></td>
+                          <td className="py-2.5 text-right"><div className="h-3 w-12 bg-white/5 rounded ml-auto animate-pulse" /></td>
+                          <td className="py-2.5 text-right"><div className="h-3 w-12 bg-white/5 rounded ml-auto animate-pulse" /></td>
+                          <td className="py-2.5 text-right"><div className="h-3 w-14 bg-white/5 rounded ml-auto animate-pulse" /></td>
                         </tr>
                       ))}
                     </tbody>
@@ -1789,14 +3144,14 @@ export default function DashboardPage() {
                 </div>
               ) : openPositions.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full text-xs text-gray-500 font-mono py-6">
-                  <Briefcase size={24} className="mb-2 opacity-30" />
+                  <Briefcase size={24} className="mb-2 opacity-30 text-[#00f0ff]" />
                   <span>No active positions. Execute trades using the execution panels.</span>
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left font-mono text-xs border-collapse">
                     <thead>
-                      <tr className="border-b border-[#0a1a24] text-gray-500 text-[10px] uppercase tracking-wider">
+                      <tr className="border-b border-white/5 text-gray-500 text-[10px] uppercase tracking-wider">
                         <th className="pb-2">Contract ID</th>
                         <th className="pb-2">Instrument</th>
                         <th className="pb-2">Type</th>
@@ -1812,13 +3167,13 @@ export default function DashboardPage() {
                         const profit = Number(pos.profit || 0);
                         const isWin = profit >= 0;
                         return (
-                          <tr key={pos.contract_id} className="border-b border-[#0a1a24] hover:bg-white/5 transition-colors">
+                          <tr key={pos.contract_id} className="border-b border-white/5 hover:bg-white/[0.02] transition-colors">
                             <td className="py-2 text-[#00E5FF] font-semibold">{pos.contract_id}</td>
                             <td className="py-2">{pos.symbol || activeInstLabel}</td>
                             <td className="py-2">
                               <span
                                 className="font-bold"
-                                style={{ color: pos.contract_type === 'CALL' ? '#00c87a' : '#ff3d5a' }}
+                                style={{ color: pos.contract_type === 'CALL' ? '#10b981' : '#ef4444' }}
                               >
                                 {pos.contract_type === 'CALL' ? 'BUY / RISE' : 'SELL / FALL'}
                               </span>
@@ -1826,13 +3181,13 @@ export default function DashboardPage() {
                             <td className="py-2">${Number(pos.buy_price).toFixed(2)}</td>
                             <td className="py-2">${Number(pos.current_spot || pos.buy_price).toFixed(2)}</td>
                             <td className="py-2 text-right">${Number(pos.amount).toFixed(2)}</td>
-                            <td className="py-2 text-right font-bold" style={{ color: isWin ? '#00c87a' : '#ff3d5a' }}>
+                            <td className="py-2 text-right font-bold" style={{ color: isWin ? '#10b981' : '#ef4444' }}>
                               {isWin ? '+' : ''}${profit.toFixed(2)}
                             </td>
                             <td className="py-2 text-right">
                               <button
                                 onClick={() => handleClosePosition(pos.contract_id)}
-                                className="px-2 py-0.5 bg-red-500/10 hover:bg-red-500/20 text-[#ff3d5a] border border-[#ff3d5a]/30 rounded text-[10px] uppercase font-bold tracking-wider transition-all"
+                                className="px-2 py-0.5 bg-red-500/10 hover:bg-red-500/20 text-[#ef4444] border border-[#ef4444]/30 rounded text-[10px] uppercase font-bold tracking-wider transition-all"
                               >
                                 Close
                               </button>
@@ -1851,14 +3206,14 @@ export default function DashboardPage() {
             <div className="h-full">
               {signals.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full text-xs text-gray-500 font-mono py-6">
-                  <Activity size={24} className="mb-2 opacity-30" />
+                  <Activity size={24} className="mb-2 opacity-30 text-[#00f0ff]" />
                   <span>No signal history found.</span>
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left font-mono text-xs border-collapse">
                     <thead>
-                      <tr className="border-b border-[#0a1a24] text-gray-500 text-[10px] uppercase tracking-wider">
+                      <tr className="border-b border-white/5 text-gray-500 text-[10px] uppercase tracking-wider">
                         <th className="pb-2">Time</th>
                         <th className="pb-2">Strategy</th>
                         <th className="pb-2">Instrument</th>
@@ -1872,25 +3227,25 @@ export default function DashboardPage() {
                     </thead>
                     <tbody>
                       {overlaySignals.map((sig, idx) => (
-                        <tr key={sig.id || idx} className="border-b border-[#0a1a24] hover:bg-white/5 transition-colors">
+                        <tr key={sig.id || idx} className="border-b border-white/5 hover:bg-white/[0.02] transition-colors">
                           <td className="py-2 text-white/50">{new Date(sig.createdAt).toLocaleTimeString()}</td>
                           <td className="py-2">{sig.strategyName}</td>
                           <td className="py-2 text-white/95">{sig.instrument}</td>
                           <td className="py-2">
                             <span
                               className="font-bold"
-                              style={{ color: sig.type === 'BUY' ? '#00c87a' : '#ff3d5a' }}
+                              style={{ color: sig.type === 'BUY' ? '#10b981' : '#ef4444' }}
                             >
                               {sig.type}
                             </span>
                           </td>
                           <td className="py-2">{sig.entryPrice.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
-                          <td className="py-2 text-[#00ff96]">{sig.takeProfit.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
-                          <td className="py-2 text-[#ff3d5a]">{sig.stopLoss.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
+                          <td className="py-2 text-[#10b981]">{sig.takeProfit.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
+                          <td className="py-2 text-[#ef4444]">{sig.stopLoss.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
                           <td className="py-2">{sig.confluenceScore}%</td>
                           <td className="py-2 text-right font-bold">
                             <span
-                              style={{ color: sig.tier === 'ELITE' ? '#ff3d5a' : '#f59e0b' }}
+                              style={{ color: sig.tier === 'ELITE' ? '#ef4444' : '#f59e0b' }}
                             >
                               {sig.tier}
                             </span>
@@ -1906,66 +3261,77 @@ export default function DashboardPage() {
 
           {activeTab === 'stats' && (
             <div className="grid grid-cols-5 gap-4 h-full p-2">
-              <div className="border border-white/5 bg-white/2 rounded-lg p-3 flex flex-col justify-between">
+              <div className="border border-[var(--border-color)] bg-black/5 dark:bg-white/[0.01] rounded-lg p-3 flex flex-col justify-between">
                 <span className="text-[10px] text-gray-500 uppercase tracking-widest font-bold flex items-center gap-1">
                   <Percent size={12} className="text-[#00E5FF]" /> Win Rate
                 </span>
-                <span className="font-[Rajdhani,sans-serif] text-2xl font-bold text-[#00ff96] tracking-wide block mt-2">
+                <span className="font-display text-2xl font-bold text-[#10b981] tracking-wide block mt-2">
                   {stats.winRate}
                 </span>
                 <span className="text-[9px] text-gray-500 mt-2 block leading-snug">Average over last 100 scans</span>
               </div>
 
-              <div className="border border-white/5 bg-white/2 rounded-lg p-3 flex flex-col justify-between">
+              <div className="border border-[var(--border-color)] bg-black/5 dark:bg-white/[0.01] rounded-lg p-3 flex flex-col justify-between">
                 <span className="text-[10px] text-gray-500 uppercase tracking-widest font-bold flex items-center gap-1">
                   <DollarSign size={12} className="text-[#00E5FF]" /> Profit Factor
                 </span>
-                <span className="font-[Rajdhani,sans-serif] text-2xl font-bold text-white tracking-wide block mt-2">
+                <span className="font-display text-2xl font-bold text-[var(--text-primary)] tracking-wide block mt-2">
                   {stats.profitFactor}
                 </span>
-                <span className="text-[9px] text-gray-500 mt-2 block leading-snug">Gross wins divided by gross losses</span>
+                <span className="text-[9px] text-gray-500 mt-2 block leading-snug">Gross wins divided by losses</span>
               </div>
 
-              <div className="border border-white/5 bg-white/2 rounded-lg p-3 flex flex-col justify-between">
+              <div className="border border-[var(--border-color)] bg-black/5 dark:bg-white/[0.01] rounded-lg p-3 flex flex-col justify-between">
                 <span className="text-[10px] text-gray-500 uppercase tracking-widest font-bold flex items-center gap-1">
                   <Award size={12} className="text-[#00E5FF]" /> Best Strategy
                 </span>
-                <span className="font-[Rajdhani,sans-serif] text-base font-bold text-[#00E5FF] tracking-wide block mt-2">
+                <span className="font-display text-base font-bold text-[#00E5FF] tracking-wide block mt-2">
                   ICT Order Blocks
                 </span>
                 <span className="text-[9px] text-gray-500 mt-2 block leading-snug">Highest accuracy score indicator</span>
               </div>
 
-              <div className="border border-white/5 bg-white/2 rounded-lg p-3 flex flex-col justify-between">
+              <div className="border border-[var(--border-color)] bg-black/5 dark:bg-white/[0.01] rounded-lg p-3 flex flex-col justify-between">
                 <span className="text-[10px] text-gray-500 uppercase tracking-widest font-bold flex items-center gap-1">
                   <TrendingUp size={12} className="text-[#00E5FF]" /> Current Streak
                 </span>
-                <span className="font-[Rajdhani,sans-serif] text-2xl font-bold text-[#00ff96] tracking-wide block mt-2">
+                <span className="font-display text-2xl font-bold text-[#10b981] tracking-wide block mt-2">
                   {stats.streak}
                 </span>
                 <span className="text-[9px] text-gray-500 mt-2 block leading-snug">Consecutive profitable triggers</span>
               </div>
 
-              <div className="border border-white/5 bg-white/2 rounded-lg p-3 flex flex-col justify-between">
+              <div className="border border-[var(--border-color)] bg-black/5 dark:bg-white/[0.01] rounded-lg p-3 flex flex-col justify-between">
                 <span className="text-[10px] text-gray-500 uppercase tracking-widest font-bold flex items-center gap-1">
                   <Activity size={12} className="text-[#00E5FF]" /> Stats Summary
                 </span>
                 <div className="mt-2 text-xs font-mono">
                   <div className="flex justify-between text-[10px] mb-0.5">
                     <span className="text-gray-500">Pips:</span>
-                    <span className="text-[#00ff96] font-bold">{stats.totalPips}</span>
+                    <span className="text-[#10b981] font-bold">{stats.totalPips}</span>
                   </div>
                   <div className="flex justify-between text-[10px]">
                     <span className="text-gray-500">Total Scans:</span>
-                    <span className="text-white/80">{stats.totalTrades}</span>
+                    <span className="text-[var(--text-secondary)]">{stats.totalTrades}</span>
                   </div>
                 </div>
                 <span className="text-[9px] text-gray-500 mt-2 block leading-snug">Refreshed live from terminal</span>
               </div>
             </div>
           )}
-        </div>
+
+          {activeTab === 'terminal' && (
+            <div className="h-full">
+              <CliTerminal 
+                onExecuteTrade={handleTerminalTrade} 
+                onRunAiAnalysis={runAiAnalysis} 
+              />
+            </div>
+            )}
+          </div>
+        )}
       </footer>
+      </div>
 
       {/* ============================================================ */}
       {/*  TRADE EXECUTION MODAL                                       */}
@@ -2150,9 +3516,9 @@ export default function DashboardPage() {
       <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
         {toasts.map((toast) => {
           const isBuy = toast.direction === 'BUY';
-          const glowColor = isBuy ? 'rgba(0, 200, 122, 0.3)' : 'rgba(255, 61, 90, 0.3)';
-          const borderColor = isBuy ? 'rgba(0, 200, 122, 0.4)' : 'rgba(255, 61, 90, 0.4)';
-          const tagColor = isBuy ? 'text-[#00c87a] bg-[#00c87a]/10' : 'text-[#ff3d5a] bg-[#ff3d5a]/10';
+          const glowColor = isBuy ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)';
+          const borderColor = isBuy ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.4)';
+          const tagColor = isBuy ? 'text-[#10b981] bg-[#10b981]/10' : 'text-[#ef4444] bg-[#ef4444]/10';
 
           return (
             <div
@@ -2162,28 +3528,28 @@ export default function DashboardPage() {
                   setActiveInstrument(toast.instrument);
                   const stratShort = STRATEGIES_LIST.find(s => s.name === toast.strategy || s.shortcode === toast.strategy || s.id === toast.strategy)?.shortcode || 'ALL';
                   setActiveStrategy(stratShort);
-                } else if (toast.type === 'price_alert') {
+                } else if (toast.type === 'price_alert' || toast.type === 'trade_success') {
                   setActiveInstrument(toast.instrument);
                 }
                 setToasts((prev) => prev.filter((t) => t.id !== toast.id));
               }}
-              className="pointer-events-auto cursor-pointer rounded-lg border p-3 bg-[#040c14]/95 text-white shadow-lg flex flex-col gap-1.5 animate-slide-in transition-all duration-300 hover:scale-[1.02]"
+              className="pointer-events-auto cursor-pointer rounded-lg border p-3 bg-[#090918]/95 text-white shadow-lg flex flex-col gap-1.5 animate-slide-in transition-all duration-300 hover:scale-[1.02] backdrop-blur-md"
               style={{
-                borderColor: toast.type === 'price_alert' ? 'rgba(245, 158, 11, 0.4)' : borderColor,
-                boxShadow: `0 0 15px ${toast.type === 'price_alert' ? 'rgba(245, 158, 11, 0.2)' : glowColor}`,
+                borderColor: toast.type === 'price_alert' ? 'rgba(245, 158, 11, 0.4)' : toast.type === 'trade_success' ? 'rgba(0, 240, 255, 0.4)' : borderColor,
+                boxShadow: `0 0 15px ${toast.type === 'price_alert' ? 'rgba(245, 158, 11, 0.2)' : toast.type === 'trade_success' ? 'rgba(0, 240, 255, 0.2)' : glowColor}`,
               }}
             >
               {toast.type === 'price_alert' ? (
                 <div className="flex flex-col gap-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-amber-500 flex items-center gap-1 font-[Rajdhani,sans-serif] uppercase tracking-wider">
+                    <span className="text-[10px] font-bold text-amber-500 flex items-center gap-1 font-display uppercase tracking-wider">
                       🔔 PRICE ALERT TRIGGERED
                     </span>
                     <span className="text-[8px] text-gray-500 font-mono">JUST NOW</span>
                   </div>
                   <p className="text-[10px] text-gray-300 leading-normal">
                     <strong className="text-white">{toast.instrument}</strong> crossed{' '}
-                    <span className={toast.direction === 'above' ? 'text-[#00c87a]' : 'text-[#ff3d5a]'}>
+                    <span className={toast.direction === 'above' ? 'text-[#10b981]' : 'text-[#ef4444]'}>
                       {toast.direction === 'above' ? 'ABOVE' : 'BELOW'}
                     </span>{' '}
                     target price <strong className="text-white">{toast.price.toFixed(pricePrecision)}</strong>
@@ -2192,10 +3558,25 @@ export default function DashboardPage() {
                     Triggered at: {toast.currentPrice.toFixed(pricePrecision)}
                   </div>
                 </div>
+              ) : toast.type === 'trade_success' ? (
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-[#00f0ff] flex items-center gap-1 font-display uppercase tracking-wider">
+                      ⚡ ORDER PLACED
+                    </span>
+                    <span className="text-[8px] text-gray-500 font-mono">JUST NOW</span>
+                  </div>
+                  <p className="text-[10px] text-gray-300 leading-normal">
+                    Successfully opened <strong className="text-white">{toast.direction}</strong> position on <strong className="text-white">{toast.instrument}</strong> for <strong className="text-white">${toast.amount}</strong>.
+                  </p>
+                  <div className="text-[9px] text-gray-500 font-mono mt-0.5">
+                    Contract ID: {toast.contractId}
+                  </div>
+                </div>
               ) : (
                 <div className="flex flex-col gap-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-[#00E5FF] font-[Rajdhani,sans-serif] uppercase tracking-wider">
+                    <span className="text-[10px] font-bold text-[#00E5FF] font-display uppercase tracking-wider">
                       🚀 NEW SIGNAL DETECTED
                     </span>
                     <span className={`text-[9px] font-mono font-bold rounded px-1.5 py-0.25 ${tagColor}`}>
@@ -2257,14 +3638,6 @@ export default function DashboardPage() {
 
             <div className="space-y-3.5 text-xs font-mono text-gray-300">
               <div className="flex justify-between items-center py-1.5 border-b border-[#0a1a24]">
-                <span>Buy Execution Modal</span>
-                <kbd className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-white font-bold text-[10px]">B</kbd>
-              </div>
-              <div className="flex justify-between items-center py-1.5 border-b border-[#0a1a24]">
-                <span>Sell Execution Modal</span>
-                <kbd className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-white font-bold text-[10px]">S</kbd>
-              </div>
-              <div className="flex justify-between items-center py-1.5 border-b border-[#0a1a24]">
                 <span>Close Latest Contract</span>
                 <kbd className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-white font-bold text-[10px]">C</kbd>
               </div>
@@ -2284,6 +3657,25 @@ export default function DashboardPage() {
               <div className="flex justify-between items-center py-1.5 border-b border-[#0a1a24]">
                 <span>Trigger AI Briefing scan</span>
                 <kbd className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-white font-bold text-[10px]">R</kbd>
+              </div>
+              <div className="flex justify-between items-center py-1.5 border-b border-[#0a1a24]">
+                <span>Toggle Right HUD Sidebar</span>
+                <kbd className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-white font-bold text-[10px]">Alt + R</kbd>
+              </div>
+              <div className="flex justify-between items-center py-1.5 border-b border-[#0a1a24]">
+                <span>Toggle Bottom Logs Panel</span>
+                <kbd className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-white font-bold text-[10px]">Alt + B</kbd>
+              </div>
+              <div className="flex justify-between items-center py-1.5 border-b border-[#0a1a24]">
+                <span>Chart Zoom In / Out</span>
+                <div className="flex gap-1">
+                  <kbd className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-white font-bold text-[10px]">+</kbd>
+                  <kbd className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-white font-bold text-[10px]">-</kbd>
+                </div>
+              </div>
+              <div className="flex justify-between items-center py-1.5 border-b border-[#0a1a24]">
+                <span>Fit Chart Content</span>
+                <kbd className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-white font-bold text-[10px]">F</kbd>
               </div>
               <div className="flex justify-between items-center py-1.5">
                 <span>Toggle Shortcuts Legend</span>
@@ -2394,51 +3786,25 @@ export default function DashboardPage() {
         }
 
         @media (max-width: 767px) {
-          .main-terminal-container {
-            height: auto !important;
-            overflow-y: auto !important;
-          }
           .workspace-grid {
-            flex-direction: column !important;
-            min-height: auto !important;
-            flex: none !important;
+            position: relative !important;
           }
-          .strategy-sidebar {
-            width: 100% !important;
-            height: auto !important;
-            flex-direction: row !important;
-            overflow-x: auto !important;
-            overflow-y: hidden !important;
-            border-right: none !important;
-            border-bottom: 1px solid rgba(0, 229, 255, 0.08) !important;
-            padding: 8px !important;
-          }
-          .strategy-sidebar > div {
-            border-bottom: none !important;
-            padding: 0 8px !important;
-            flex-shrink: 0 !important;
-          }
-          .strategies-list-container {
-            display: flex !important;
-            flex-direction: row !important;
-            gap: 8px !important;
-            margin-bottom: 0 !important;
-          }
-          .strategies-list-container > div {
-            width: 200px !important;
-            margin-bottom: 0 !important;
-          }
-          .strategy-sidebar > div:not(:first-child) {
-            display: none !important;
+          .hud-sidebar {
+            position: absolute !important;
+            right: 48px !important;
+            top: 0 !important;
+            bottom: 0 !important;
+            height: 100% !important;
+            z-index: 40 !important;
+            box-shadow: -10px 0 30px rgba(0, 0, 0, 0.5) !important;
           }
           .chart-column {
             width: 100% !important;
-            height: auto !important;
-            flex: none !important;
+            flex: 1 1 auto !important;
           }
           .chart-container {
             height: 55vh !important;
-            min-height: 55vh !important;
+            min-height: 400px !important;
           }
           .bottom-panel {
             width: 100% !important;

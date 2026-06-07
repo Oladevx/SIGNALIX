@@ -17,16 +17,11 @@ import type {
   DerivWSMessage,
 } from './types';
 
-// ── Constants ──────────────────────────────────────────────────────────────
-
-const DERIV_WS_URL = 'wss://ws.binaryws.com/websockets/v3?app_id=1089';
-
-const INITIAL_RECONNECT_DELAY = 1_000; // 1 s
-const MAX_RECONNECT_DELAY = 8_000;     // 8 s (backoff caps at 1s, 2s, 4s, 8s)
+const DERIV_APP_ID = process.env.NEXT_PUBLIC_DERIV_APP_ID || '1089';
+const INITIAL_RECONNECT_DELAY = 1_000;
+const MAX_RECONNECT_DELAY = 8_000;
 const RECONNECT_BACKOFF_FACTOR = 2;
-const HEARTBEAT_INTERVAL = 30_000;     // 30 s
-
-// ── Deriv Instruments Registry ─────────────────────────────────────────────
+const HEARTBEAT_INTERVAL = 30_000;
 
 export interface DerivInstrument {
   symbol: string;
@@ -35,18 +30,34 @@ export interface DerivInstrument {
 }
 
 export const DERIV_INSTRUMENTS: DerivInstrument[] = [
-  { symbol: 'frxEURUSD',  label: 'EUR/USD',        type: 'forex' },
-  { symbol: 'frxGBPUSD',  label: 'GBP/USD',        type: 'forex' },
-  { symbol: 'frxXAUUSD',  label: 'XAU/USD',        type: 'commodity' },
-  { symbol: 'R_75',       label: 'Volatility 75',  type: 'synthetic' },
-  { symbol: 'R_100',      label: 'Volatility 100', type: 'synthetic' },
-  { symbol: 'BOOM1000',   label: 'Boom 1000',      type: 'synthetic' },
-  { symbol: 'BOOM500',    label: 'Boom 500',       type: 'synthetic' },
-  { symbol: 'CRASH1000',  label: 'Crash 1000',     type: 'synthetic' },
-  { symbol: 'CRASH500',   label: 'Crash 500',      type: 'synthetic' }
+  { symbol: 'frxEURUSD', label: 'EUR/USD', type: 'forex' },
+  { symbol: 'frxGBPUSD', label: 'GBP/USD', type: 'forex' },
+  { symbol: 'frxXAUUSD', label: 'XAU/USD', type: 'commodity' },
+  { symbol: 'R_10', label: 'Volatility 10', type: 'synthetic' },
+  { symbol: 'R_25', label: 'Volatility 25', type: 'synthetic' },
+  { symbol: 'R_50', label: 'Volatility 50', type: 'synthetic' },
+  { symbol: 'R_75', label: 'Volatility 75', type: 'synthetic' },
+  { symbol: 'R_100', label: 'Volatility 100', type: 'synthetic' },
+  { symbol: '1HZ10V', label: 'Vol 10 (1s)', type: 'synthetic' },
+  { symbol: '1HZ25V', label: 'Vol 25 (1s)', type: 'synthetic' },
+  { symbol: '1HZ50V', label: 'Vol 50 (1s)', type: 'synthetic' },
+  { symbol: '1HZ75V', label: 'Vol 75 (1s)', type: 'synthetic' },
+  { symbol: '1HZ100V', label: 'Vol 100 (1s)', type: 'synthetic' },
+  { symbol: 'BOOM300N', label: 'Boom 300', type: 'synthetic' },
+  { symbol: 'BOOM500', label: 'Boom 500', type: 'synthetic' },
+  { symbol: 'BOOM1000', label: 'Boom 1000', type: 'synthetic' },
+  { symbol: 'CRASH300N', label: 'Crash 300', type: 'synthetic' },
+  { symbol: 'CRASH500', label: 'Crash 500', type: 'synthetic' },
+  { symbol: 'CRASH1000', label: 'Crash 1000', type: 'synthetic' },
+  { symbol: 'RDBULL', label: 'Range Break 100', type: 'synthetic' },
+  { symbol: 'RDBEAR', label: 'Range Break 200', type: 'synthetic' },
+  { symbol: 'stpRNG', label: 'Step Index', type: 'synthetic' },
+  { symbol: 'JD10', label: 'Jump 10', type: 'synthetic' },
+  { symbol: 'JD25', label: 'Jump 25', type: 'synthetic' },
+  { symbol: 'JD50', label: 'Jump 50', type: 'synthetic' },
+  { symbol: 'JD75', label: 'Jump 75', type: 'synthetic' },
+  { symbol: 'JD100', label: 'Jump 100', type: 'synthetic' },
 ];
-
-// ── Pending request tracker ────────────────────────────────────────────────
 
 interface PendingRequest<T = unknown> {
   resolve: (value: T) => void;
@@ -54,16 +65,15 @@ interface PendingRequest<T = unknown> {
   timer: ReturnType<typeof setTimeout>;
 }
 
-// ── DerivClient class ──────────────────────────────────────────────────────
-
 export class DerivClient {
   private ws: WebSocket | null = null;
+  private publicWs: WebSocket | null = null;
+  private publicConnectingPromise: Promise<WebSocket> | null = null;
   private reqId = 0;
   private pendingRequests = new Map<number, PendingRequest>();
-  private subscriptions = new Map<string, string>(); // id → symbol
+  private subscriptions = new Map<string, string>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
-  // Reconnect state
   private shouldReconnect = true;
   private reconnectDelay = INITIAL_RECONNECT_DELAY;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -71,10 +81,10 @@ export class DerivClient {
   private authorized = false;
   private authToken: string | null = null;
 
-  // Stored Account Info
   public accountInfo: any = null;
+  public accounts: any[] | null = null;
+  public currentAccountId: string | null = null;
 
-  // Callbacks
   public onTick: DerivClientCallbacks['onTick'] = undefined;
   public onCandle: DerivClientCallbacks['onCandle'] = undefined;
   public onBalance: DerivClientCallbacks['onBalance'] = undefined;
@@ -83,164 +93,227 @@ export class DerivClient {
   public onClose: DerivClientCallbacks['onClose'] = undefined;
   public onAuthFailure: DerivClientCallbacks['onAuthFailure'] = undefined;
 
-  // ── Connection management ──────────────────────────────────────────────
-
-  /**
-   * Opens a WebSocket connection to the Deriv API.
-   * If a token is provided, it stores the token and automatically authorizes after opening.
-   */
-  connect(token?: string): Promise<void> {
-    if (token) {
-      this.authToken = token;
+  private async fetchAccounts(token: string): Promise<any[]> {
+    const response = await fetch('https://api.derivws.com/trading/v1/options/accounts', {
+      method: 'GET',
+      headers: {
+        'Deriv-App-ID': DERIV_APP_ID,
+        'Authorization': `Bearer ${token}`
+      }
+    });
+    if (!response.ok) {
+      const errBody = await response.json().catch(() => ({}));
+      throw new Error(errBody.errors?.[0]?.message || 'Failed to fetch accounts');
     }
+    const result = await response.json();
+    return result.data || [];
+  }
+
+  private async fetchOtpUrl(token: string, accountId: string): Promise<string> {
+    const response = await fetch(`https://api.derivws.com/trading/v1/options/accounts/${accountId}/otp`, {
+      method: 'POST',
+      headers: {
+        'Deriv-App-ID': DERIV_APP_ID,
+        'Authorization': `Bearer ${token}`
+      }
+    });
+    if (!response.ok) {
+      const errBody = await response.json().catch(() => ({}));
+      throw new Error(errBody.errors?.[0]?.message || 'Failed to generate OTP');
+    }
+    const result = await response.json();
+    if (!result.data?.url) throw new Error('No WebSocket URL in OTP response');
+    return result.data.url;
+  }
+
+  private async ensurePublicConnected(): Promise<WebSocket> {
+    if (this.publicWs && this.publicWs.readyState === WebSocket.OPEN) return this.publicWs;
+    if (this.publicConnectingPromise) return this.publicConnectingPromise;
+
+    const publicWsUrl = 'wss://api.derivws.com/trading/v1/options/ws/public';
+    this.publicConnectingPromise = new Promise<WebSocket>((resolve, reject) => {
+      try {
+        const ws = new WebSocket(publicWsUrl);
+        ws.onopen = () => {
+          this.publicWs = ws;
+          this.publicConnectingPromise = null;
+          resolve(ws);
+        };
+        ws.onmessage = (event) => this.handleMessage(event);
+        ws.onerror = () => {
+          this.publicConnectingPromise = null;
+          reject(new Error('Public WebSocket error'));
+        };
+        ws.onclose = () => {
+          if (this.publicWs === ws) this.publicWs = null;
+        };
+      } catch (err) {
+        this.publicConnectingPromise = null;
+        reject(err);
+      }
+    });
+    return this.publicConnectingPromise;
+  }
+
+  async connect(token?: string, accountId?: string): Promise<void> {
+    if (token) this.authToken = token;
+    const activeToken = this.authToken;
+    if (!activeToken) throw new Error('No API token provided');
 
     if (this.ws?.readyState === WebSocket.OPEN) {
-      if (this.authToken && !this.authorized) {
-        return this.authorize(this.authToken).then(() => {});
-      }
-      return Promise.resolve();
-    }
-
-    if (this.isConnecting) {
-      return Promise.resolve();
+      if (!accountId || accountId === this.currentAccountId) return;
     }
 
     this.isConnecting = true;
     this.shouldReconnect = true;
 
-    return new Promise<void>((resolve, reject) => {
-      try {
-        this.ws = new WebSocket(DERIV_WS_URL);
-      } catch (err) {
-        this.isConnecting = false;
-        reject(err);
-        return;
+    try {
+      if (!this.accounts || token) {
+        this.accounts = await this.fetchAccounts(activeToken);
+      }
+      if (!this.accounts || this.accounts.length === 0) throw new Error('No accounts');
+
+      if (accountId) {
+        this.currentAccountId = accountId;
+      } else if (!this.currentAccountId) {
+        const demo = this.accounts.find((a) => a.account_type === 'demo');
+        const real = this.accounts.find((a) => a.account_type === 'real');
+        this.currentAccountId = demo ? demo.account_id : (real ? real.account_id : this.accounts[0].account_id);
       }
 
-      this.ws.onopen = async () => {
-        this.isConnecting = false;
-        this.reconnectDelay = INITIAL_RECONNECT_DELAY;
-        this.startHeartbeat();
-        this.onOpen?.();
+      const activeId = this.currentAccountId;
+      if (!activeId) throw new Error('No active account ID found');
 
-        if (this.authToken) {
-          try {
-            await this.authorize(this.authToken);
-            resolve();
-          } catch (err) {
-            // Let the authorization error reject the promise
-            reject(err);
-          }
-        } else {
-          resolve();
+      const account = this.accounts.find((a) => a.account_id === activeId);
+      if (!account) throw new Error(`Account ${activeId} not found`);
+
+      const wsUrl = await this.fetchOtpUrl(activeToken, activeId);
+
+      if (this.ws) {
+        this.ws.onclose = null;
+        this.ws.onerror = null;
+        this.ws.close();
+      }
+
+      return new Promise<void>((resolve, reject) => {
+        try {
+          this.ws = new WebSocket(wsUrl);
+        } catch (err) {
+          this.isConnecting = false;
+          reject(err);
+          return;
         }
-      };
 
-      this.ws.onmessage = (event: MessageEvent) => {
-        this.handleMessage(event);
-      };
+        this.ws.onopen = () => {
+          this.isConnecting = false;
+          this.reconnectDelay = INITIAL_RECONNECT_DELAY;
+          this.startHeartbeat();
+          this.authorized = true;
+          this.accountInfo = {
+            loginid: account.account_id,
+            currency: account.currency,
+            email: 'Connected via PAT',
+            balance: parseFloat(account.balance),
+            account_type: account.account_type,
+          };
+          this.onOpen?.();
+          resolve();
+        };
 
-      this.ws.onerror = () => {
-        this.isConnecting = false;
-        const error = { code: 'WS_ERROR', message: 'WebSocket error' };
-        this.onError?.(error);
-        reject(new Error(error.message));
-      };
-
-      this.ws.onclose = (event: CloseEvent) => {
-        this.isConnecting = false;
-        this.stopHeartbeat();
-        this.rejectAllPending('Connection closed');
-        this.onClose?.({ code: event.code, reason: event.reason });
-        this.scheduleReconnect();
-      };
-    });
-  }
-
-  /**
-   * Gracefully disconnect and prevent auto-reconnect.
-   */
-  disconnect(): void {
-    this.shouldReconnect = false;
-    this.authorized = false;
-    this.authToken = null;
-    this.accountInfo = null;
-
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-
-    this.stopHeartbeat();
-    this.rejectAllPending('Client disconnected');
-    this.subscriptions.clear();
-
-    if (this.ws) {
-      this.ws.onclose = null; // prevent triggering reconnect
-      this.ws.close();
-      this.ws = null;
-    }
-  }
-
-  /** Whether the underlying socket is open */
-  get isConnected(): boolean {
-    return this.ws?.readyState === WebSocket.OPEN;
-  }
-
-  // ── Authorization ──────────────────────────────────────────────────────
-
-  /**
-   * Authorize with a Deriv API token.
-   * Sends { authorize: token }, stores account info on success,
-   * triggers auth failure callbacks on error.
-   */
-  async authorize(token: string): Promise<DerivAuthorizeResponse> {
-    try {
-      const response = await this.sendRequest<DerivAuthorizeResponse>({
-        authorize: token,
+        this.ws.onmessage = (e) => this.handleMessage(e);
+        this.ws.onerror = () => {
+          this.isConnecting = false;
+          this.onError?.({ code: 'WS_ERROR', message: 'WebSocket error' });
+          reject(new Error('WebSocket error'));
+        };
+        this.ws.onclose = (e) => {
+          this.isConnecting = false;
+          this.stopHeartbeat();
+          this.rejectAllPending('Connection closed');
+          this.onClose?.({ code: e.code, reason: e.reason });
+          this.scheduleReconnect();
+        };
       });
-      this.authorized = true;
-      this.authToken = token;
-      this.accountInfo = response.authorize;
-      return response;
     } catch (err: any) {
+      this.isConnecting = false;
       this.authorized = false;
-      this.authToken = null;
       this.accountInfo = null;
       this.onAuthFailure?.({
-        code: err.code || 'AUTH_FAILED',
-        message: err.message || 'Authorization failed',
+        code: err.code || 'CONNECT_FAILED',
+        message: err.message || 'Connection failed',
       });
       throw err;
     }
   }
 
-  // ── Market Data ────────────────────────────────────────────────────────
+  disconnect(): void {
+    this.shouldReconnect = false;
+    this.authorized = false;
+    this.authToken = null;
+    this.accountInfo = null;
+    this.accounts = null;
+    this.currentAccountId = null;
 
-  /**
-   * Subscribe to real-time ticks for a symbol.
-   */
-  async subscribeTicks(symbol: string): Promise<string> {
-    const response = await this.sendRequest<DerivWSMessage>({
-      ticks: symbol,
-      subscribe: 1,
-    });
-
-    const tick = response.tick as Record<string, unknown> | undefined;
-    const subId = (tick?.id as string) ?? '';
-    if (subId) {
-      this.subscriptions.set(subId, symbol);
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
     }
+    this.stopHeartbeat();
+    this.rejectAllPending('Client disconnected');
+    this.subscriptions.clear();
+
+    if (this.ws) {
+      this.ws.onclose = null;
+      this.ws.close();
+      this.ws = null;
+    }
+    if (this.publicWs) {
+      this.publicWs.onclose = null;
+      this.publicWs.close();
+      this.publicWs = null;
+    }
+    this.publicConnectingPromise = null;
+  }
+
+  get isConnected(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  async authorize(token: string): Promise<DerivAuthorizeResponse> {
+    if (this.authorized && this.accountInfo) {
+      return {
+        authorize: {
+          balance: this.accountInfo.balance,
+          country: 'US',
+          currency: this.accountInfo.currency,
+          email: this.accountInfo.email,
+          fullname: 'Trading User',
+          is_virtual: this.accountInfo.account_type === 'demo' ? 1 : 0,
+          landing_company_fullname: 'Deriv',
+          landing_company_name: 'deriv',
+          loginid: this.accountInfo.loginid,
+          user_id: 123456,
+          account_list: (this.accounts || []).map((a) => ({
+            currency: a.currency,
+            is_disabled: 0,
+            is_virtual: a.account_type === 'demo' ? 1 : 0,
+            landing_company_name: 'deriv',
+            loginid: a.account_id,
+          })),
+        }
+      } as DerivAuthorizeResponse;
+    }
+    throw new Error('Client is not connected or authorized');
+  }
+
+  async subscribeTicks(symbol: string): Promise<string> {
+    const response = await this.sendRequest<DerivWSMessage>({ ticks: symbol, subscribe: 1 }, 15_000, true);
+    const subId = ((response as any).subscription?.id) ?? ((response as any).tick?.id) ?? '';
+    if (subId) this.subscriptions.set(subId, symbol);
     return subId;
   }
 
-  /**
-   * Subscribe to OHLC candle stream for a symbol.
-   */
-  async subscribeCandles(
-    symbol: string,
-    granularity: Granularity,
-  ): Promise<string> {
+  async subscribeCandles(symbol: string, granularity: Granularity): Promise<string> {
     const response = await this.sendRequest<DerivWSMessage>({
       ticks_history: symbol,
       adjust_start_time: 1,
@@ -249,40 +322,32 @@ export class DerivClient {
       granularity,
       style: 'candles',
       subscribe: 1,
-    });
-
-    const ohlc = response.ohlc as Record<string, unknown> | undefined;
-    const subId = (ohlc?.id as string) ?? '';
-    if (subId) {
-      this.subscriptions.set(subId, symbol);
-    }
+    }, 15_000, true);
+    const subId = ((response as any).subscription?.id) ?? ((response as any).ohlc?.id) ?? '';
+    if (subId) this.subscriptions.set(subId, symbol);
     return subId;
   }
 
-  /**
-   * Unsubscribe from a subscription by id.
-   */
   async unsubscribe(id: string): Promise<void> {
-    await this.sendRequest({ forget: id });
+    if (!id) return;
+    try {
+      await this.sendRequest({ forget: id }, 15_000, true);
+    } catch (err) {
+      console.warn(`Failed to unsubscribe ${id}:`, err);
+    }
     this.subscriptions.delete(id);
   }
 
-  /**
-   * Unsubscribe from all active subscriptions.
-   */
   async unsubscribeAll(): Promise<void> {
-    await this.sendRequest({ forget_all: ['ticks', 'candles'] });
+    try {
+      await this.sendRequest({ forget_all: ['ticks', 'candles'] }, 15_000, true);
+    } catch (err) {
+      console.warn('Failed to unsubscribeAll:', err);
+    }
     this.subscriptions.clear();
   }
 
-  /**
-   * Fetch historical OHLC candles.
-   */
-  async getCandles(
-    symbol: string,
-    granularity: Granularity,
-    count: number = 100,
-  ): Promise<DerivCandle[]> {
+  async getCandles(symbol: string, granularity: Granularity, count = 100): Promise<DerivCandle[]> {
     const response = await this.sendRequest<DerivCandlesResponse>({
       ticks_history: symbol,
       adjust_start_time: 1,
@@ -290,10 +355,8 @@ export class DerivClient {
       end: 'latest',
       granularity,
       style: 'candles',
-    });
-
+    }, 15_000, true);
     if (!response.candles) return [];
-
     return response.candles.map((c) => ({
       epoch: c.epoch,
       open: parseFloat(c.open),
@@ -305,25 +368,14 @@ export class DerivClient {
     }));
   }
 
-  // ── Trading & Positions ────────────────────────────────────────────────
-
-  /**
-   * Execute a trade / buy contract.
-   */
   async buyContract(params: Record<string, unknown> | DerivBuyRequest): Promise<DerivBuyResponse> {
     return this.sendRequest<DerivBuyResponse>({ ...params });
   }
 
-  /**
-   * Close a trade / sell contract.
-   */
   async sellContract(id: string | number): Promise<DerivSellResponse> {
     return this.sendRequest<DerivSellResponse>({ sell: id, price: 0 });
   }
 
-  /**
-   * Fetch active/open contract positions.
-   */
   async getOpenPositions(): Promise<any[]> {
     const response = await this.sendRequest<any>({
       portfolio: 1,
@@ -331,9 +383,6 @@ export class DerivClient {
     return response.portfolio?.contracts || [];
   }
 
-  /**
-   * Subscribe to real-time account balance updates.
-   */
   async getBalance(): Promise<string> {
     const response = await this.sendRequest<DerivWSMessage>({
       balance: 1,
@@ -348,8 +397,6 @@ export class DerivClient {
     return subId;
   }
 
-  // ── Legacy Compatibility Aliases ───────────────────────────────────────
-
   async buy(params: DerivBuyRequest): Promise<DerivBuyResponse> {
     return this.buyContract(params);
   }
@@ -362,155 +409,86 @@ export class DerivClient {
     return this.getBalance();
   }
 
-  // ── Internal: send / receive ───────────────────────────────────────────
-
   private nextReqId(): number {
     this.reqId += 1;
     return this.reqId;
   }
 
-  /**
-   * Send a request and track the response via req_id.
-   * Returns a promise that resolves with the parsed response or rejects on error / timeout.
-   */
-  private sendRequest<T = DerivWSMessage>(
-    payload: Record<string, unknown>,
-    timeoutMs: number = 15_000,
-  ): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        reject(new Error('WebSocket is not connected'));
-        return;
-      }
+  private async sendRequest<T = DerivWSMessage>(payload: Record<string, unknown>, timeoutMs = 15_000, isPublic = false): Promise<T> {
+    const ws = isPublic ? await this.ensurePublicConnected() : this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) throw new Error('WebSocket is not connected');
 
+    return new Promise<T>((resolve, reject) => {
       const id = this.nextReqId();
       const message = { ...payload, req_id: id };
-
       const timer = setTimeout(() => {
         this.pendingRequests.delete(id);
-        reject(new Error(`Request ${id} timed out after ${timeoutMs}ms`));
+        reject(new Error(`Request ${id} timed out`));
       }, timeoutMs);
 
-      this.pendingRequests.set(id, {
-        resolve: resolve as (v: unknown) => void,
-        reject,
-        timer,
-      });
-
-      this.ws.send(JSON.stringify(message));
+      this.pendingRequests.set(id, { resolve: resolve as any, reject, timer });
+      ws.send(JSON.stringify(message));
     });
   }
 
-  /**
-   * Central message handler — dispatches to pending requests or event callbacks.
-   */
   private handleMessage(event: MessageEvent): void {
     let data: DerivWSMessage;
-
     try {
       data = JSON.parse(event.data as string) as DerivWSMessage;
     } catch {
       return;
     }
 
-    // ── Resolve pending request ────────────────────────────────────────
     if (data.req_id !== undefined) {
       const pending = this.pendingRequests.get(data.req_id);
       if (pending) {
         clearTimeout(pending.timer);
         this.pendingRequests.delete(data.req_id);
-
         if (data.error) {
           pending.reject(data.error);
           this.onError?.(data.error);
-
-          // If the request was authorize, trigger onAuthFailure
-          const wasAuthorize = data.msg_type === 'authorize' || (data.echo_req && 'authorize' in data.echo_req);
-          if (wasAuthorize) {
-            this.authorized = false;
-            this.authToken = null;
-            this.accountInfo = null;
-            this.onAuthFailure?.({
-              code: data.error.code || 'AUTH_FAILED',
-              message: data.error.message || 'Authorization failed',
-            });
-          }
           return;
         }
-
         pending.resolve(data);
-        // Fall through so streaming updates also fire callbacks
       }
     }
 
-    // ── Error (no req_id) ──────────────────────────────────────────────
     if (data.error) {
       this.onError?.(data.error);
       return;
     }
 
-    // ── Handle auth message directly (for push updates or reconnects) ──
-    if (data.msg_type === 'authorize') {
-      const authData = data.authorize as Record<string, unknown>;
-      if (authData) {
-        this.authorized = true;
-        this.accountInfo = authData;
-      }
-    }
-
-    // ── Tick stream ────────────────────────────────────────────────────
     if (data.msg_type === 'tick') {
-      const t = data.tick as Record<string, unknown>;
+      const t = data.tick as Record<string, any>;
       if (t && this.onTick) {
-        this.onTick({
-          symbol: t.symbol as string,
-          epoch: t.epoch as number,
-          quote: t.quote as number,
-          ask: t.ask as number | undefined,
-          bid: t.bid as number | undefined,
-          id: t.id as string,
-        });
+        this.onTick({ symbol: t.symbol, epoch: t.epoch, quote: t.quote, ask: t.ask, bid: t.bid, id: t.id });
       }
-    }
-
-    // ── OHLC stream ────────────────────────────────────────────────────
-    if (data.msg_type === 'ohlc') {
-      const o = data.ohlc as Record<string, unknown>;
+    } else if (data.msg_type === 'ohlc') {
+      const o = data.ohlc as Record<string, any>;
       if (o && this.onCandle) {
         this.onCandle({
-          epoch: o.epoch as number,
-          open: parseFloat(o.open as string),
-          high: parseFloat(o.high as string),
-          low: parseFloat(o.low as string),
-          close: parseFloat(o.close as string),
-          openTime: (o.open_time as number) ?? (o.epoch as number),
+          epoch: o.epoch,
+          open: parseFloat(o.open),
+          high: parseFloat(o.high),
+          low: parseFloat(o.low),
+          close: parseFloat(o.close),
+          openTime: o.open_time ?? o.epoch,
           granularity: Number(o.granularity) as Granularity,
         });
       }
-    }
-
-    // ── Balance stream ─────────────────────────────────────────────────
-    if (data.msg_type === 'balance') {
-      const b = data.balance as Record<string, unknown>;
+    } else if (data.msg_type === 'balance') {
+      const b = data.balance as Record<string, any>;
       if (b && this.onBalance) {
-        this.onBalance({
-          balance: b.balance as number,
-          currency: b.currency as string,
-          loginid: b.loginid as string,
-          id: b.id as string | undefined,
-        });
+        this.onBalance({ balance: b.balance, currency: b.currency, loginid: b.loginid, id: b.id });
       }
     }
   }
 
-  // ── Internal: heartbeat ────────────────────────────────────────────────
-
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
-      if (this.ws?.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify({ ping: 1 }));
-      }
+      if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ ping: 1 }));
+      if (this.publicWs?.readyState === WebSocket.OPEN) this.publicWs.send(JSON.stringify({ ping: 1 }));
     }, HEARTBEAT_INTERVAL);
   }
 
@@ -521,48 +499,28 @@ export class DerivClient {
     }
   }
 
-  // ── Internal: reconnect logic ──────────────────────────────────────────
-
   private scheduleReconnect(): void {
     if (!this.shouldReconnect) return;
-
     this.reconnectTimer = setTimeout(async () => {
       try {
         await this.connect();
-      } catch {
-        // Will be re-scheduled by the onclose handler if it fails
-      }
+      } catch {}
     }, this.reconnectDelay);
 
-    // Exponential backoff capped at MAX_RECONNECT_DELAY
-    this.reconnectDelay = Math.min(
-      this.reconnectDelay * RECONNECT_BACKOFF_FACTOR,
-      MAX_RECONNECT_DELAY,
-    );
+    this.reconnectDelay = Math.min(this.reconnectDelay * RECONNECT_BACKOFF_FACTOR, MAX_RECONNECT_DELAY);
   }
 
-  // ── Internal: cleanup ──────────────────────────────────────────────────
-
   private rejectAllPending(reason: string): void {
-    this.pendingRequests.forEach((pending, id) => {
+    this.pendingRequests.forEach((pending) => {
       clearTimeout(pending.timer);
       pending.reject(new Error(reason));
-      this.pendingRequests.delete(id);
     });
+    this.pendingRequests.clear();
   }
 }
 
-// ── Singleton accessor ─────────────────────────────────────────────────────
-
 let instance: DerivClient | null = null;
-
-/**
- * Returns a singleton DerivClient instance.
- * Safe to call multiple times — always returns the same client.
- */
 export function getDerivClient(): DerivClient {
-  if (!instance) {
-    instance = new DerivClient();
-  }
+  if (!instance) instance = new DerivClient();
   return instance;
 }

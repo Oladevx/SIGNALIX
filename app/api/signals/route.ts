@@ -30,26 +30,44 @@ export async function POST(request: NextRequest) {
       instrument,
       timeframe,
       candles,
+      multiTimeframeCandles,
     }: {
       instrument: string;
       timeframe: string;
       candles: Candle[];
+      multiTimeframeCandles?: Record<string, Candle[]>;
     } = body;
 
     if (!instrument || !timeframe || !Array.isArray(candles) || candles.length === 0) {
       return NextResponse.json(
         {
           error:
-            'Invalid request body. Expected { instrument: string, timeframe: string, candles: Candle[] }',
+            'Invalid request body. Expected { instrument: string, timeframe: string, candles: Candle[], multiTimeframeCandles?: Record<string, Candle[]> }',
         },
         { status: 400 }
       );
     }
 
     // ── Execute strategies & Log to Supabase ────────────────────────────
-    const signals = await executeSignalEngine(candles, instrument, timeframe, session.user.id);
+    const result = await executeSignalEngine(
+      candles,
+      instrument,
+      timeframe,
+      session.user.id,
+      multiTimeframeCandles
+    );
 
-    return NextResponse.json({ signals, count: signals.length });
+    return NextResponse.json({
+      signals: result.signals,
+      rejections: result.rejections,
+      marketStructure: result.marketStructure,
+      orderBlocks: result.orderBlocks,
+      fvgs: result.fvgs,
+      volatilityAnalysis: result.volatilityAnalysis,
+      spikeAnalysis: result.spikeAnalysis,
+      mtfConfluence: result.mtfConfluence,
+      count: result.signals.length
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Internal server error';
     console.error('[signals/POST] Unhandled error:', err);

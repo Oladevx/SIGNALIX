@@ -19,6 +19,7 @@ import {
   type Time,
   type CandlestickData,
 } from 'lightweight-charts';
+import { ZoomIn, ZoomOut, Maximize } from 'lucide-react';
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -48,6 +49,16 @@ export interface TradingChartProps {
   onCrosshairMove?: (param: any) => void;
   keyLevels?: { price: number; type: 'support' | 'resistance' | 'pivot'; strength: number }[];
   priceAlerts?: { id: string; targetPrice: number; direction: 'above' | 'below' }[];
+  theme?: 'dark' | 'light';
+  structureShifts?: {
+    time: number;
+    type: 'BULLISH_BOS' | 'BEARISH_BOS' | 'BULLISH_CHOCH' | 'BEARISH_CHOCH';
+    price: number;
+  }[];
+  activeInstrument?: string;
+  activeTimeframe?: string;
+  orderBlocks?: any[];
+  fvgs?: any[];
 }
 
 export interface TradingChartRef {
@@ -77,14 +88,34 @@ const DEFAULT_STRATEGY_COLOR = '#00E5FF';
 
 const TradingChart = memo(
   forwardRef<TradingChartRef, TradingChartProps>(
-    ({ candles, signals, activeStrategy, onCrosshairMove, keyLevels, priceAlerts }, ref) => {
-    const containerRef = useRef<HTMLDivElement | null>(null);
+    (
+      {
+        candles,
+        signals,
+        activeStrategy,
+        onCrosshairMove,
+        keyLevels,
+        priceAlerts,
+        theme,
+        structureShifts,
+        orderBlocks,
+        fvgs,
+        activeInstrument,
+        activeTimeframe,
+      },
+      ref,
+    ) => {
+      const containerRef = useRef<HTMLDivElement | null>(null);
     const chartRef = useRef<IChartApi | null>(null);
     const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
 
     // Keep track of dynamically created price lines and zone series
     const priceLinesRef = useRef<any[]>([]);
     const zoneSeriesRef = useRef<any[]>([]);
+
+    // Track last instrument and timeframe to only fit content when they change
+    const lastInstrumentRef = useRef<string | null>(null);
+    const lastTimeframeRef = useRef<string | null>(null);
 
     /* ---- expose updateCandle via imperative handle ---- */
     useImperativeHandle(ref, () => ({
@@ -123,14 +154,15 @@ const TradingChart = memo(
     useEffect(() => {
       if (!containerRef.current) return;
 
+      const isLight = theme === 'light';
       const chart = createChart(containerRef.current, {
         layout: {
-          background: { type: ColorType.Solid, color: '#040c14' },
-          textColor: '#8892a0',
+          background: { type: ColorType.Solid, color: isLight ? '#ffffff' : '#040c14' },
+          textColor: isLight ? '#475569' : '#8892a0',
         },
         grid: {
-          vertLines: { color: '#0a1a24' },
-          horzLines: { color: '#0a1a24' },
+          vertLines: { color: isLight ? '#e2e8f0' : '#0a1a24' },
+          horzLines: { color: isLight ? '#e2e8f0' : '#0a1a24' },
         },
         crosshair: {
           mode: CrosshairMode.Normal,
@@ -146,10 +178,10 @@ const TradingChart = memo(
           },
         },
         rightPriceScale: {
-          borderColor: '#0a1a24',
+          borderColor: isLight ? '#e2e8f0' : '#0a1a24',
         },
         timeScale: {
-          borderColor: '#0a1a24',
+          borderColor: isLight ? '#e2e8f0' : '#0a1a24',
           timeVisible: true,
           secondsVisible: false,
         },
@@ -205,6 +237,30 @@ const TradingChart = memo(
       // onCrosshairMove intentionally excluded to avoid chart re-creation
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    /* ---- theme mode updates ---- */
+    useEffect(() => {
+      const chart = chartRef.current;
+      if (!chart) return;
+
+      const isLight = theme === 'light';
+      chart.applyOptions({
+        layout: {
+          background: { type: ColorType.Solid, color: isLight ? '#ffffff' : '#040c14' },
+          textColor: isLight ? '#475569' : '#8892a0',
+        },
+        grid: {
+          vertLines: { color: isLight ? '#e2e8f0' : '#0a1a24' },
+          horzLines: { color: isLight ? '#e2e8f0' : '#0a1a24' },
+        },
+        rightPriceScale: {
+          borderColor: isLight ? '#e2e8f0' : '#0a1a24',
+        },
+        timeScale: {
+          borderColor: isLight ? '#e2e8f0' : '#0a1a24',
+        },
+      });
+    }, [theme]);
 
     /* ---- data & signal updates ---- */
     useEffect(() => {
@@ -269,27 +325,99 @@ const TradingChart = memo(
         });
       }
 
+      /* --- draw Institutional Order Blocks zones --- */
+      if (orderBlocks && orderBlocks.length > 0) {
+        orderBlocks.forEach((ob) => {
+          if (ob.isExhausted) return;
+
+          const isBull = ob.type === 'BULLISH';
+          const fillOpacity = ob.isMitigated ? 0.025 : 0.07;
+          
+          const obZoneSeries = chart.addBaselineSeries({
+            baseValue: { type: 'price', price: isBull ? ob.bottom : ob.top },
+            topFillColor1: isBull ? `rgba(0, 200, 122, ${fillOpacity})` : 'transparent',
+            topFillColor2: isBull ? `rgba(0, 200, 122, 0.01)` : 'transparent',
+            topLineColor: isBull ? `rgba(0, 200, 122, ${fillOpacity * 3})` : 'transparent',
+            bottomFillColor1: isBull ? 'transparent' : `rgba(255, 61, 90, ${fillOpacity})`,
+            bottomFillColor2: isBull ? 'transparent' : `rgba(255, 61, 90, 0.01)`,
+            bottomLineColor: isBull ? 'transparent' : `rgba(255, 61, 90, ${fillOpacity * 3})`,
+            lineVisible: true,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            priceLineVisible: false,
+            crosshairMarkerVisible: false,
+          });
+
+          const zoneCandles = candles.filter((c) => c.time >= ob.time);
+          if (zoneCandles.length > 0) {
+            const obData = zoneCandles.map((c) => ({
+              time: c.time as Time,
+              value: isBull ? ob.top : ob.bottom,
+            }));
+            obZoneSeries.setData(obData);
+            zoneSeriesRef.current.push(obZoneSeries);
+          }
+        });
+      }
+
+      /* --- draw Fair Value Gap (FVG) zones --- */
+      if (fvgs && fvgs.length > 0) {
+        fvgs.forEach((fvg) => {
+          if (fvg.status === 'FILLED') return;
+
+          const isBull = fvg.type === 'BULLISH';
+          const fillOpacity = fvg.status === 'PARTIAL' ? 0.03 : 0.06;
+          
+          const fvgZoneSeries = chart.addBaselineSeries({
+            baseValue: { type: 'price', price: isBull ? fvg.bottom : fvg.top },
+            topFillColor1: isBull ? `rgba(0, 240, 255, ${fillOpacity})` : 'transparent',
+            topFillColor2: isBull ? `rgba(0, 240, 255, 0.01)` : 'transparent',
+            topLineColor: isBull ? `rgba(0, 240, 255, ${fillOpacity * 3})` : 'transparent',
+            bottomFillColor1: isBull ? 'transparent' : `rgba(199, 44, 255, ${fillOpacity})`,
+            bottomFillColor2: isBull ? 'transparent' : `rgba(199, 44, 255, 0.01)`,
+            bottomLineColor: isBull ? 'transparent' : `rgba(199, 44, 255, ${fillOpacity * 3})`,
+            lineVisible: true,
+            lineWidth: 1,
+            lineStyle: LineStyle.Solid,
+            priceLineVisible: false,
+            crosshairMarkerVisible: false,
+          });
+
+          const zoneCandles = candles.filter((c) => c.time >= fvg.time);
+          if (zoneCandles.length > 0) {
+            const fvgData = zoneCandles.map((c) => ({
+              time: c.time as Time,
+              value: isBull ? fvg.remainingTop : fvg.remainingBottom,
+            }));
+            fvgZoneSeries.setData(fvgData);
+            zoneSeriesRef.current.push(fvgZoneSeries);
+          }
+        });
+      }
+
       const filtered = getFilteredSignals(signals);
 
-      /* --- price lines and zones for each signal --- */
-      for (const sig of filtered) {
+      /* --- price lines and zones for the latest signal only --- */
+      const latestSig = filtered.length > 0 ? [...filtered].sort((a, b) => a.time - b.time)[filtered.length - 1] : null;
+
+      if (latestSig) {
         const strategyColor =
-          STRATEGY_COLORS[sig.strategy] ?? DEFAULT_STRATEGY_COLOR;
+          STRATEGY_COLORS[latestSig.strategy] ?? DEFAULT_STRATEGY_COLOR;
 
         // Entry line
         const entryLine = series.createPriceLine({
-          price: sig.entry,
+          price: latestSig.entry,
           color: strategyColor,
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: `${sig.strategy} Entry`,
+          title: `${latestSig.strategy} Entry`,
         });
         priceLinesRef.current.push(entryLine);
 
         // Take-profit line
         const tpLine = series.createPriceLine({
-          price: sig.tp,
+          price: latestSig.tp,
           color: '#00ff96',
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
@@ -300,7 +428,7 @@ const TradingChart = memo(
 
         // Stop-loss line
         const slLine = series.createPriceLine({
-          price: sig.sl,
+          price: latestSig.sl,
           color: '#ff3d5a',
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
@@ -311,14 +439,14 @@ const TradingChart = memo(
 
         // TP & SL Zones (entry to TP, entry to SL)
         // Find candles starting from the signal time to draw the zone
-        const zoneCandles = candles.filter((c) => c.time >= sig.time);
+        const zoneCandles = candles.filter((c) => c.time >= latestSig.time);
         if (zoneCandles.length > 0) {
-          const isBuy = sig.type === 'BUY';
+          const isBuy = latestSig.type === 'BUY';
 
           // TP Zone (light green)
           // If BUY: TP is above entry. If SELL: TP is below entry.
           const tpZoneSeries = chart.addBaselineSeries({
-            baseValue: { type: 'price', price: sig.entry },
+            baseValue: { type: 'price', price: latestSig.entry },
             topFillColor1: isBuy ? 'rgba(0, 255, 150, 0.08)' : 'transparent',
             topFillColor2: isBuy ? 'rgba(0, 255, 150, 0.02)' : 'transparent',
             topLineColor: 'transparent',
@@ -332,7 +460,7 @@ const TradingChart = memo(
 
           const tpData = zoneCandles.map((c) => ({
             time: c.time as Time,
-            value: sig.tp,
+            value: latestSig.tp,
           }));
           tpZoneSeries.setData(tpData);
           zoneSeriesRef.current.push(tpZoneSeries);
@@ -340,12 +468,12 @@ const TradingChart = memo(
           // SL Zone (light red)
           // If BUY: SL is below entry. If SELL: SL is above entry.
           const slZoneSeries = chart.addBaselineSeries({
-            baseValue: { type: 'price', price: sig.entry },
+            baseValue: { type: 'price', price: latestSig.entry },
             topFillColor1: isBuy ? 'transparent' : 'rgba(255, 61, 90, 0.08)',
             topFillColor2: isBuy ? 'transparent' : 'rgba(255, 61, 90, 0.02)',
             topLineColor: 'transparent',
             bottomFillColor1: isBuy ? 'rgba(255, 61, 90, 0.08)' : 'transparent',
-            bottomFillColor2: isBuy ? 'rgba(255, 61, 90, 0.02)' : 'transparent',
+            bottomFillColor2: isBuy ? 'transparent' : 'rgba(255, 61, 90, 0.02)',
             bottomLineColor: 'transparent',
             lineVisible: false,
             priceLineVisible: false,
@@ -354,7 +482,7 @@ const TradingChart = memo(
 
           const slData = zoneCandles.map((c) => ({
             time: c.time as Time,
-            value: sig.sl,
+            value: latestSig.sl,
           }));
           slZoneSeries.setData(slData);
           zoneSeriesRef.current.push(slZoneSeries);
@@ -362,7 +490,7 @@ const TradingChart = memo(
       }
 
       /* --- markers --- */
-      const markers: SeriesMarker<Time>[] = filtered
+      const signalMarkers: SeriesMarker<Time>[] = filtered
         .map((sig) => {
           const candle = candles.find((c) => c.time === sig.time);
           if (!candle) return null;
@@ -387,21 +515,177 @@ const TradingChart = memo(
         })
         .filter(Boolean) as SeriesMarker<Time>[];
 
+      const shiftMarkers: SeriesMarker<Time>[] = (structureShifts || [])
+        .map((shift) => {
+          const candle = candles.find((c) => c.time === shift.time);
+          if (!candle) return null;
+
+          let color = '#00e5ff';
+          let shape: any = 'square';
+          let position: any = 'aboveBar';
+          let text = 'BOS';
+
+          if (shift.type === 'BULLISH_BOS') {
+            color = '#00f0ff'; // cyan
+            shape = 'arrowUp';
+            position = 'belowBar';
+            text = 'BOS';
+          } else if (shift.type === 'BEARISH_BOS') {
+            color = '#ff3d5a'; // red
+            shape = 'arrowDown';
+            position = 'aboveBar';
+            text = 'BOS';
+          } else if (shift.type === 'BULLISH_CHOCH') {
+            color = '#c72cff'; // purple
+            shape = 'arrowUp';
+            position = 'belowBar';
+            text = 'CHOCH';
+          } else if (shift.type === 'BEARISH_CHOCH') {
+            color = '#8a2be2'; // violet
+            shape = 'arrowDown';
+            position = 'aboveBar';
+            text = 'CHOCH';
+          }
+
+          return {
+            time: shift.time as Time,
+            position,
+            color,
+            shape,
+            text,
+          };
+        })
+        .filter(Boolean) as SeriesMarker<Time>[];
+
+      const markers = [...signalMarkers, ...shiftMarkers];
+
       // Markers must be sorted by time ascending
       markers.sort((a, b) => (a.time as number) - (b.time as number));
 
       series.setMarkers(markers);
 
       /* --- fit content --- */
-      chartRef.current?.timeScale().fitContent();
-    }, [candles, signals, activeStrategy, getFilteredSignals, keyLevels, priceAlerts]);
+      const isNewInstrumentOrTimeframe =
+        activeInstrument !== lastInstrumentRef.current ||
+        activeTimeframe !== lastTimeframeRef.current;
+
+      if (isNewInstrumentOrTimeframe) {
+        chartRef.current?.timeScale().fitContent();
+        lastInstrumentRef.current = activeInstrument ?? null;
+        lastTimeframeRef.current = activeTimeframe ?? null;
+      }
+    }, [candles, signals, activeStrategy, getFilteredSignals, keyLevels, priceAlerts, structureShifts, orderBlocks, fvgs, activeInstrument, activeTimeframe]);
+
+    /* ---- keydown zoom/fit listeners ---- */
+    useEffect(() => {
+      const handleKeyDown = (e: KeyboardEvent) => {
+        const activeTag = document.activeElement?.tagName;
+        if (
+          activeTag === 'INPUT' ||
+          activeTag === 'TEXTAREA' ||
+          document.activeElement?.hasAttribute('contenteditable')
+        ) {
+          return;
+        }
+
+        const chart = chartRef.current;
+        if (!chart) return;
+
+        if (e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          const range = chart.timeScale().getVisibleLogicalRange();
+          if (range) {
+            const width = range.to - range.from;
+            const center = range.from + width / 2;
+            const newWidth = width * 0.7;
+            chart.timeScale().setVisibleLogicalRange({
+              from: center - newWidth / 2,
+              to: center + newWidth / 2,
+            });
+          }
+        } else if (e.key === '-' || e.key === '_') {
+          e.preventDefault();
+          const range = chart.timeScale().getVisibleLogicalRange();
+          if (range) {
+            const width = range.to - range.from;
+            const center = range.from + width / 2;
+            const newWidth = width * 1.3;
+            chart.timeScale().setVisibleLogicalRange({
+              from: center - newWidth / 2,
+              to: center + newWidth / 2,
+            });
+          }
+        } else if (e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          chart.timeScale().fitContent();
+        }
+      };
+
+      window.addEventListener('keydown', handleKeyDown);
+      return () => {
+        window.removeEventListener('keydown', handleKeyDown);
+      };
+    }, []);
 
     return (
-      <div
-        ref={containerRef}
-        className="w-full h-full"
-        style={{ minHeight: 400 }}
-      />
+      <div className="relative w-full h-full min-h-[200px]" style={{ minHeight: 200 }}>
+        <div
+          ref={containerRef}
+          className="w-full h-full"
+        />
+        
+        {/* Floating controls for Zoom In, Zoom Out, and Fit */}
+        <div className="absolute bottom-4 left-4 z-10 flex items-center gap-0.5 bg-black/60 backdrop-blur-md border border-white/10 p-1 rounded-lg shadow-xl select-none text-white/70">
+          <button 
+            onClick={() => {
+              const chart = chartRef.current;
+              if (!chart) return;
+              const range = chart.timeScale().getVisibleLogicalRange();
+              if (range) {
+                const width = range.to - range.from;
+                const center = range.from + width / 2;
+                const newWidth = width * 0.7;
+                chart.timeScale().setVisibleLogicalRange({
+                  from: center - newWidth / 2,
+                  to: center + newWidth / 2
+                });
+              }
+            }}
+            className="hover:text-white hover:bg-white/15 p-1.5 rounded transition-colors"
+            title="Zoom In (Key: +)"
+          >
+            <ZoomIn size={14} />
+          </button>
+          <button 
+            onClick={() => {
+              const chart = chartRef.current;
+              if (!chart) return;
+              const range = chart.timeScale().getVisibleLogicalRange();
+              if (range) {
+                const width = range.to - range.from;
+                const center = range.from + width / 2;
+                const newWidth = width * 1.3;
+                chart.timeScale().setVisibleLogicalRange({
+                  from: center - newWidth / 2,
+                  to: center + newWidth / 2
+                });
+              }
+            }}
+            className="hover:text-white hover:bg-white/15 p-1.5 rounded transition-colors"
+            title="Zoom Out (Key: -)"
+          >
+            <ZoomOut size={14} />
+          </button>
+          <div className="h-4 w-[1px] bg-white/10 mx-1" />
+          <button 
+            onClick={() => chartRef.current?.timeScale().fitContent()}
+            className="hover:text-white hover:bg-white/15 p-1.5 rounded transition-colors"
+            title="Fit Content (Key: F)"
+          >
+            <Maximize size={14} />
+          </button>
+        </div>
+      </div>
     );
   },
   )

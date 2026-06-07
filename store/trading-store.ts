@@ -1,8 +1,5 @@
-// ---------------------------------------------------------------------------
-// Zustand global trading store
-// ---------------------------------------------------------------------------
-
 import { create } from 'zustand';
+import { RejectionResult, MarketStructure, OrderBlock, FairValueGap, VolatilityAnalysis, SpikeAnalysis, MultiTimeframeAnalysis } from '@/lib/engine';
 
 // ── Domain types ───────────────────────────────────────────────────────────
 
@@ -32,6 +29,11 @@ export interface Signal {
   confluenceScore?: number;
   confluenceFactors?: string[];
   tier?: 'ELITE' | 'STRONG' | 'FILTERED';
+  grade?: string;
+  rejectionReasons?: string[];
+  penalties?: { factor: string; deduction: number; details: string }[];
+  tradeReadinessScore?: number;
+  tradeReadiness?: 'NOT_READY' | 'DEVELOPING' | 'NEAR_READY' | 'READY';
 }
 
 export interface Trade {
@@ -57,9 +59,16 @@ interface TradingState {
   // Market data
   candles: Candle[];
   currentTick: number | null;
+  volatilityAnalysis: VolatilityAnalysis | null;
+  spikeAnalysis: SpikeAnalysis | null;
+  mtfConfluence: MultiTimeframeAnalysis | null;
 
   // Signals & trades
   signals: Signal[];
+  rejections: RejectionResult[];
+  marketStructure: MarketStructure | null;
+  orderBlocks: OrderBlock[];
+  fvgs: FairValueGap[];
   trades: Trade[];
 
   // Active selections
@@ -84,9 +93,31 @@ interface TradingActions {
   // Tick
   setCurrentTick: (tick: number | null) => void;
 
+  // Volatility
+  setVolatilityAnalysis: (analysis: VolatilityAnalysis | null) => void;
+
+  // Spike Probability
+  setSpikeAnalysis: (analysis: SpikeAnalysis | null) => void;
+
+  // Multi-Timeframe Confluence
+  setMtfConfluence: (confluence: MultiTimeframeAnalysis | null) => void;
+
   // Signals
   setSignals: (signals: Signal[]) => void;
   addSignal: (signal: Signal) => void;
+
+  // Rejections
+  setRejections: (rejections: RejectionResult[]) => void;
+  addRejection: (rejection: RejectionResult) => void;
+
+  // Market Structure HUD
+  setMarketStructure: (ms: MarketStructure | null) => void;
+
+  // Order Blocks
+  setOrderBlocks: (obs: OrderBlock[]) => void;
+
+  // Fair Value Gaps
+  setFvgs: (fvgs: FairValueGap[]) => void;
 
   // Trades
   setTrades: (trades: Trade[]) => void;
@@ -112,7 +143,14 @@ interface TradingActions {
 const initialState: TradingState = {
   candles: [],
   currentTick: null,
+  volatilityAnalysis: null,
+  spikeAnalysis: null,
+  mtfConfluence: null,
   signals: [],
+  rejections: [],
+  marketStructure: null,
+  orderBlocks: [],
+  fvgs: [],
   trades: [],
   activeInstrument: 'R_100',
   activeTimeframe: '1m',
@@ -148,12 +186,43 @@ export const useTradingStore = create<TradingState & TradingActions>(
 
     setCurrentTick: (tick) => set({ currentTick: tick }),
 
+    // ── Volatility ─────────────────────────────────────────────────────
+
+    setVolatilityAnalysis: (volatilityAnalysis) => set({ volatilityAnalysis }),
+
+    // ── Spike Probability ──────────────────────────────────────────────
+
+    setSpikeAnalysis: (spikeAnalysis) => set({ spikeAnalysis }),
+
+    // ── Multi-Timeframe Confluence ─────────────────────────────────────
+
+    setMtfConfluence: (mtfConfluence) => set({ mtfConfluence }),
+
     // ── Signals ────────────────────────────────────────────────────────
 
     setSignals: (signals) => set({ signals }),
 
     addSignal: (signal) =>
       set((state) => ({ signals: [signal, ...state.signals] })),
+
+    // ── Rejections ─────────────────────────────────────────────────────
+
+    setRejections: (rejections) => set({ rejections }),
+
+    addRejection: (rejection) =>
+      set((state) => ({ rejections: [rejection, ...state.rejections].slice(0, 100) })),
+
+    // ── Market Structure HUD ───────────────────────────────────────────
+
+    setMarketStructure: (ms) => set({ marketStructure: ms }),
+
+    // ── Order Blocks ───────────────────────────────────────────────────
+
+    setOrderBlocks: (orderBlocks) => set({ orderBlocks }),
+
+    // ── Fair Value Gaps ────────────────────────────────────────────────
+
+    setFvgs: (fvgs) => set({ fvgs }),
 
     // ── Trades ─────────────────────────────────────────────────────────
 
@@ -187,7 +256,6 @@ export const useTradingStore = create<TradingState & TradingActions>(
     setUserId: (userId) => set({ userId }),
 
     // ── Reset ──────────────────────────────────────────────────────────
-
     reset: () => set(initialState),
   }),
 );

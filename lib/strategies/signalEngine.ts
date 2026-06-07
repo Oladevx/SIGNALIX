@@ -2,23 +2,39 @@ import { orderBlocks } from './orderBlocks';
 import { supplyDemand } from './supplyDemand';
 import { vwapReversion } from './vwapReversion';
 import { breakOfStructure } from './breakOfStructure';
-import { scoreConfluence } from './confluenceScorer';
 import { Candle, Signal } from './types';
+import { evaluateTradeSetup, RejectionResult } from '../engine/rejection-engine';
+import { findSwings, calculateMarketStructure, MarketStructure } from '../engine/indicators';
+import { detectOrderBlocks, OrderBlock } from '../engine/order-blocks';
+import { detectFairValueGaps, FairValueGap } from '../engine/fvg-engine';
+import { calculateVolatilityIntelligence, VolatilityAnalysis } from '../engine/volatility-intelligence';
+import { estimateSpikeProbability, SpikeAnalysis } from '../engine/spike-engine';
+import { calculateMultiTimeframeConfluence, MultiTimeframeAnalysis } from '../engine/multi-timeframe';
+
+export interface EngineResult {
+  signals: Signal[];
+  rejections: RejectionResult[];
+  marketStructure: MarketStructure;
+  orderBlocks: OrderBlock[];
+  fvgs: FairValueGap[];
+  volatilityAnalysis: VolatilityAnalysis;
+  spikeAnalysis: SpikeAnalysis;
+  mtfConfluence?: MultiTimeframeAnalysis;
+}
 
 /**
- * Signal Aggregator
- * Runs all 4 strategies in parallel
- * De-duplicates signals within 5 candles of each other (keeps highest confidence)
- * Returns Signal[] sorted by confluenceScore descending
- * Logs new signals to the Supabase signals table if userId is provided
+ * Thorix Alpha - Advanced Signal & Rejection Aggregator
+ * Runs all strategies, passes setups through the multi-stage Rejection Engine,
+ * saves confirmed setups (score >= 80) to Supabase, and logs rejections to the feed.
  */
 export async function executeSignalEngine(
   candles: Candle[],
   instrument: string,
   timeframe: string,
-  userId?: string
-): Promise<Signal[]> {
-  // 1. Run all 4 strategies
+  userId?: string,
+  multiTimeframeCandles?: Record<string, Candle[]>
+): Promise<EngineResult> {
+  // 1. Run all 4 strategies to find potential setups
   const obSigs = orderBlocks(candles);
   const sdSigs = supplyDemand(candles);
   const vwapSigs = vwapReversion(candles);
@@ -27,51 +43,73 @@ export async function executeSignalEngine(
   // Combine all signals
   const combined = [...obSigs, ...sdSigs, ...vwapSigs, ...bosSigs];
 
-  // 2. De-duplicate signals within 5 candles of each other
-  // Sort by confidence descending so we evaluate and keep the highest confidence first
+  // Get all active order blocks
+  const activeOrderBlocks = detectOrderBlocks(candles);
+
+  // Get all active Fair Value Gaps
+  const activeFvgs = detectFairValueGaps(candles);
+
+  // 2. De-duplicate signals within 5 candles of each other (keep highest confidence)
   combined.sort((a, b) => b.confidence - a.confidence);
 
-  const kept: Signal[] = [];
+  const keptRawSignals: Signal[] = [];
   for (const sig of combined) {
-    const isDuplicate = kept.some(
+    const isDuplicate = keptRawSignals.some(
       (k) => Math.abs(k.candleIndex - sig.candleIndex) <= 5 && k.type === sig.type
     );
     if (!isDuplicate) {
-      kept.push(sig);
+      keptRawSignals.push(sig);
+    }
+  }
+  // 3. Process through the Rejection Engine
+  const confirmedSignals: Signal[] = [];
+  const rejections: RejectionResult[] = [];
+
+  const mtfConfluence = multiTimeframeCandles
+    ? calculateMultiTimeframeConfluence(multiTimeframeCandles)
+    : undefined;
+
+  for (const rawSig of keptRawSignals) {
+    const evalResult = evaluateTradeSetup(rawSig, candles, mtfConfluence);
+    
+    if (evalResult.isRejected) {
+      rejections.push(evalResult);
+    } else {
+      // Map evaluation results to confirmed Signal properties
+      const confirmed: Signal = {
+        ...rawSig,
+        confluenceScore: evalResult.score,
+        confluenceFactors: evalResult.penalties.map((p) => p.factor),
+        tier: evalResult.score >= 90 ? 'ELITE' : 'STRONG',
+        grade: evalResult.grade,
+        penalties: evalResult.penalties,
+        tradeReadinessScore: evalResult.tradeReadinessScore,
+        tradeReadiness: evalResult.tradeReadiness,
+      };
+      confirmedSignals.push(confirmed);
     }
   }
 
-  // 3. Score confluence for each signal and filter out those in the FILTERED tier
-  const scoredSignals = kept.map((sig) => {
-    const { confluenceScore, tier, confluenceFactors } = scoreConfluence(
-      sig,
-      candles,
-      combined, // Pass the allStrategyResults pool
-      timeframe,
-      sig.timestamp
-    );
+  // Calculate current market structure of the latest candles for HUD rendering
+  const swings = findSwings(candles);
+  const marketStructure = calculateMarketStructure(candles, swings);
 
-    return {
-      ...sig,
-      confluenceScore,
-      confluenceFactors,
-      tier,
-    };
-  });
+  // Calculate volatility intelligence
+  const volatilityAnalysis = calculateVolatilityIntelligence(candles);
 
-  // Keep only ELITE and STRONG tiers
-  const passedSignals = scoredSignals.filter((s) => s.tier !== 'FILTERED');
+  // Calculate spike probability
+  const spikeAnalysis = estimateSpikeProbability(candles, instrument);
 
-  // Sort final results by confluenceScore descending
-  passedSignals.sort((a, b) => (b.confluenceScore || 0) - (a.confluenceScore || 0));
+  // Sort confirmed signals by confluenceScore descending
+  confirmedSignals.sort((a, b) => (b.confluenceScore || 0) - (a.confluenceScore || 0));
 
-  // 4. Log new signals to Supabase if a userId is provided
-  if (userId && passedSignals.length > 0) {
+  // 4. Log confirmed signals to Supabase if userId is provided
+  if (userId && confirmedSignals.length > 0) {
     try {
       const { createServerClient } = await import('@/lib/supabase-server');
       const supabase = createServerClient();
 
-      const rows = passedSignals.map((sig) => ({
+      const rows = confirmedSignals.map((sig) => ({
         user_id: userId,
         strategy: sig.strategy,
         instrument,
@@ -95,5 +133,14 @@ export async function executeSignalEngine(
     }
   }
 
-  return passedSignals;
+  return {
+    signals: confirmedSignals,
+    rejections,
+    marketStructure,
+    orderBlocks: activeOrderBlocks,
+    fvgs: activeFvgs,
+    volatilityAnalysis,
+    spikeAnalysis,
+    mtfConfluence,
+  };
 }

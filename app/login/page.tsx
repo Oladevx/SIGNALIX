@@ -3,12 +3,6 @@
 import { useState, FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
-import { Rajdhani } from "next/font/google";
-
-const rajdhani = Rajdhani({
-  subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
-});
 
 export default function LoginPage() {
   const router = useRouter();
@@ -16,6 +10,7 @@ export default function LoginPage() {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [isRegistering, setIsRegistering] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -25,18 +20,48 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      const { error: authError } = await supabase.auth.signInWithPassword({
-        email,
-        password,
-      });
+      if (isRegistering) {
+        const { data, error: authError } = await supabase.auth.signUp({
+          email,
+          password,
+        });
 
-      if (authError) {
-        setError(authError.message);
-        setLoading(false);
-        return;
+        if (authError) {
+          setError(authError.message);
+          setLoading(false);
+          return;
+        }
+
+        if (data?.user) {
+          const { error: profileError } = await supabase.from('profiles').insert({
+            user_id: data.user.id,
+          });
+          if (profileError) {
+            console.error('Failed to create profile:', profileError.message);
+          }
+        }
+
+        if (data?.session) {
+          router.push("/dashboard");
+        } else {
+          setError("Registration successful! Check email for verification link, or log in.");
+          setIsRegistering(false);
+          setLoading(false);
+        }
+      } else {
+        const { error: authError } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
+
+        if (authError) {
+          setError(authError.message);
+          setLoading(false);
+          return;
+        }
+
+        router.push("/dashboard");
       }
-
-      router.push("/dashboard");
     } catch {
       setError("An unexpected error occurred. Please try again.");
       setLoading(false);
@@ -176,9 +201,11 @@ export default function LoginPage() {
       `}</style>
 
       <div
-        className={`${rajdhani.className} relative min-h-screen flex items-center justify-center`}
+        className="font-display relative min-h-screen flex items-center justify-center"
         style={{ backgroundColor: "#040c14" }}
       >
+        <title>{`Thorix Alpha // ${isRegistering ? "CREATE OPERATOR" : "SECURE ENTRANCE"}`}</title>
+
         {/* Animated grid background */}
         <div className="grid-bg" />
 
@@ -194,10 +221,10 @@ export default function LoginPage() {
           <div className="mb-10">
             <div className="flex items-center gap-3 mb-1">
               <h1
-                className="text-4xl font-bold tracking-wide"
+                className="text-3xl font-bold tracking-wide"
                 style={{ color: "#ffffff", letterSpacing: "0.08em" }}
               >
-                SIGNALIX
+                THORIX ALPHA
               </h1>
               <div className="status-dot" />
             </div>
@@ -209,7 +236,7 @@ export default function LoginPage() {
                 fontFamily: "var(--font-mono)",
               }}
             >
-              {"// CLASSIFIED ACCESS"}
+              {isRegistering ? "// INIT OPERATOR" : "// SECURE PLATFORM INTERFACE"}
             </p>
           </div>
 
@@ -224,7 +251,7 @@ export default function LoginPage() {
                 id="email"
                 type="email"
                 className="input-field"
-                placeholder="agent@signalix.io"
+                placeholder="operator@thorixalpha.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -251,12 +278,12 @@ export default function LoginPage() {
               />
             </div>
 
-            {/* Error message */}
+            {/* Error/Success message */}
             {error && (
               <div
                 className="text-sm font-medium py-2"
                 style={{
-                  color: "#ff3d5a",
+                  color: error.includes("successful") ? "#00c87a" : "#ff3d5a",
                   fontFamily: "var(--font-mono)",
                   fontSize: 13,
                 }}
@@ -272,13 +299,28 @@ export default function LoginPage() {
                 className={`auth-button ${loading ? "auth-button--loading" : ""}`}
                 disabled={loading}
               >
-                {loading ? "AUTHENTICATING..." : "AUTHENTICATE"}
+                {isRegistering ? (loading ? "CREATING PROFILE..." : "CREATE PROFILE") : (loading ? "AUTHENTICATING..." : "AUTHENTICATE")}
               </button>
             </div>
           </form>
 
+          {/* Mode Switcher */}
+          <div className="mt-6 text-center">
+            <button
+              type="button"
+              style={{ color: "#00E5FF", fontFamily: "var(--font-mono)", fontSize: "12px" }}
+              className="text-sm hover:underline tracking-widest cursor-pointer focus:outline-none"
+              onClick={() => {
+                setError(null);
+                setIsRegistering(!isRegistering);
+              }}
+            >
+              {isRegistering ? "// ALREADY AN OPERATOR? LOGIN HERE" : "// NEW OPERATOR? REGISTER HERE"}
+            </button>
+          </div>
+
           {/* Footer */}
-          <div className="mt-10 text-center">
+          <div className="mt-8 text-center">
             <p
               className="text-xs font-light"
               style={{

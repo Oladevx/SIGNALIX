@@ -12,7 +12,22 @@ const dev = process.env.NODE_ENV !== 'production';
 const hostname = 'localhost';
 const port = parseInt(process.env.PORT || '3000', 10);
 
-const DERIV_WS_URL = 'wss://ws.derivws.com/websockets/v3?app_id=1089';
+// Load .env.local manually for the custom server
+const fs = require('fs');
+let envAppId = '1089';
+try {
+  const envContent = fs.readFileSync('.env.local', 'utf-8');
+  const match = envContent.match(/DERIV_APP_ID=([a-zA-Z0-9_-]+)/);
+  if (match) {
+    envAppId = match[1];
+  }
+} catch (err) {}
+
+// Alphanumeric App IDs cannot be used for direct public WebSocket connections on Deriv.
+// Fallback to numeric '1089' for the public read-only proxy connection.
+const isNumeric = /^\d+$/.test(envAppId);
+const proxyAppId = isNumeric ? envAppId : '1089';
+const DERIV_WS_URL = `wss://ws.derivws.com/websockets/v3?app_id=${proxyAppId}`;
 
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();

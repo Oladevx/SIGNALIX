@@ -5,24 +5,26 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "npx tsx tests/order-blocks.test.ts && npx tsx tests/rejection-engine.test.ts && npx tsx tests/market-structure.test.ts && npx tsx tests/structure-shifts.test.ts && npx tsx tests/fvg-engine.test.ts && npx tsx tests/volatility-intelligence.test.ts && npx tsx tests/spike-engine.test.ts && npx tsx tests/multi-timeframe.test.ts && npx tsx tests/confluence-iq.test.ts && npx tsx tests/multi-timeframe-extended.test.ts"
   },
   "dependencies": {
+    "@supabase/auth-helpers-nextjs": "^0.10",
+    "@supabase/supabase-js": "^2",
+    "lightweight-charts": "^4.1.0",
+    "lucide-react": "^0.400",
+    "next": "14.2.15",
     "react": "^18",
     "react-dom": "^18",
-    "next": "14.2.15",
-    "lightweight-charts": "^4.1.0",
-    "@supabase/supabase-js": "^2",
-    "@supabase/auth-helpers-nextjs": "^0.10",
-    "zustand": "^4",
-    "lucide-react": "^0.400"
+    "ws": "^8.21.0",
+    "zustand": "^4"
   },
   "devDependencies": {
-    "typescript": "^5",
     "@types/node": "^20",
     "@types/react": "^18",
     "@types/react-dom": "^18",
     "postcss": "^8",
-    "tailwindcss": "^3.4.1"
+    "tailwindcss": "^3.4.1",
+    "typescript": "^5"
   }
 }

@@ -160,5 +160,5 @@ export interface DerivClientCallbacks {
   onError?: (error: { code: string; message: string }) => void;
   onOpen?: () => void;
   onClose?: (event: { code: number; reason: string }) => void;
-  onAuthFailure?: (error: { code: string; message: string }) => void;
+  onAuthFailure?: (error: { code: string; message: string; status?: number }) => void;
 }
