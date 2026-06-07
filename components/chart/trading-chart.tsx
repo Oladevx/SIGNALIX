@@ -188,6 +188,11 @@ const TradingChart = memo(
           borderColor: isLight ? '#e2e8f0' : '#0a1a24',
           timeVisible: true,
           secondsVisible: false,
+          rightOffset: 15,
+          barSpacing: 6,
+          minBarSpacing: 0.5,
+          fixLeftEdge: false,
+          fixRightEdge: false,
         },
         width: containerRef.current.clientWidth,
         height: containerRef.current.clientHeight,
@@ -595,15 +600,13 @@ const TradingChart = memo(
 
       series.setMarkers(markers);
 
-      if (isNewInstrumentOrTimeframe) {
+      if (isReset) {
         const len = candles.length;
         if (len > 0) {
           chartRef.current?.timeScale().setVisibleLogicalRange({
             from: len - 150,
-            to: len + 5,
+            to: len + 15,
           });
-        } else {
-          chartRef.current?.timeScale().fitContent();
         }
         lastInstrumentRef.current = activeInstrument ?? null;
         lastTimeframeRef.current = activeTimeframe ?? null;
