@@ -814,7 +814,7 @@ export default function DashboardPage() {
       const granularity = TIMEFRAME_MAP[tfKey] || 60;
 
       // 1. Fetch historical candles
-      const histCandles = await client.getCandles(symbol, granularity, 100);
+      const histCandles = await client.getCandles(symbol, granularity, 2000);
       const mappedCandles = histCandles.map((c) => ({
         time: c.epoch,
         open: c.open,
@@ -859,7 +859,7 @@ export default function DashboardPage() {
 
     // 2. Generate initial historical candles
     const tfSeconds = getTimeframeSeconds(timeframe);
-    const mockCandles = generateMockHistoricalCandles(symbol, 100, tfSeconds);
+    const mockCandles = generateMockHistoricalCandles(symbol, 2000, tfSeconds);
     setCandles(mockCandles);
 
     // Initial signal scan on mock data

@@ -347,7 +347,7 @@ export class DerivClient {
     this.subscriptions.clear();
   }
 
-  async getCandles(symbol: string, granularity: Granularity, count = 100): Promise<DerivCandle[]> {
+  async getCandles(symbol: string, granularity: Granularity, count = 2000): Promise<DerivCandle[]> {
     const response = await this.sendRequest<DerivCandlesResponse>({
       ticks_history: symbol,
       adjust_start_time: 1,
