@@ -423,6 +423,7 @@ const TradingChart = memo(
             lineStyle: LineStyle.Dashed,
             priceLineVisible: false,
             crosshairMarkerVisible: false,
+            autoscaleInfoProvider: () => null,
           });
 
           const zoneCandles = candles.filter((c) => c.time >= ob.time);
@@ -458,6 +459,7 @@ const TradingChart = memo(
             lineStyle: LineStyle.Solid,
             priceLineVisible: false,
             crosshairMarkerVisible: false,
+            autoscaleInfoProvider: () => null,
           });
 
           const zoneCandles = candles.filter((c) => c.time >= fvg.time);
@@ -531,6 +533,7 @@ const TradingChart = memo(
             lineVisible: false,
             priceLineVisible: false,
             crosshairMarkerVisible: false,
+            autoscaleInfoProvider: () => null,
           });
 
           const tpData = zoneCandles.map((c) => ({
@@ -552,6 +555,7 @@ const TradingChart = memo(
             lineVisible: false,
             priceLineVisible: false,
             crosshairMarkerVisible: false,
+            autoscaleInfoProvider: () => null,
           });
 
           const slData = zoneCandles.map((c) => ({
