@@ -190,3 +190,131 @@ img {
   max-width: 100%;
   height: auto;
 }
+
+/* ── Light Mode Override Mapping ──────────────────────── */
+.light {
+  /* Scrollbars in light mode */
+  scrollbar-color: rgba(79, 70, 229, 0.25) var(--bg-primary);
+}
+
+.light ::-webkit-scrollbar-track {
+  background: var(--bg-primary);
+}
+
+.light ::-webkit-scrollbar-thumb {
+  background: rgba(79, 70, 229, 0.2);
+  border: 1px solid rgba(15, 23, 42, 0.02);
+}
+
+.light ::-webkit-scrollbar-thumb:hover {
+  background: rgba(2, 132, 199, 0.4);
+  box-shadow: 0 0 8px rgba(2, 132, 199, 0.3);
+}
+
+/* Background class mappings */
+.light .bg-\[\#040c14\],
+.light .bg-\[\#05050f\],
+.light .bg-\[\#03030b\],
+.light .bg-zinc-950,
+.light .bg-black,
+.light .bg-slate-950 {
+  background-color: var(--bg-primary) !important;
+}
+
+.light .bg-\[\#090918\],
+.light .bg-\[\#090918\]\/95,
+.light .bg-\[\#070714\],
+.light .bg-\[\#050512\],
+.light .bg-zinc-900,
+.light .bg-slate-900 {
+  background-color: var(--bg-secondary) !important;
+}
+
+.light .bg-\[\#0e0e24\],
+.light .bg-\[\#0a1a24\],
+.light .bg-zinc-800,
+.light .bg-slate-800 {
+  background-color: var(--bg-tertiary) !important;
+}
+
+/* Transparent overlays */
+.light .bg-white\/2 {
+  background-color: rgba(15, 23, 42, 0.02) !important;
+}
+.light .bg-white\/5 {
+  background-color: rgba(15, 23, 42, 0.05) !important;
+}
+.light .bg-white\/10 {
+  background-color: rgba(15, 23, 42, 0.08) !important;
+}
+.light .bg-white\/15 {
+  background-color: rgba(15, 23, 42, 0.12) !important;
+}
+.light .bg-white\/20 {
+  background-color: rgba(15, 23, 42, 0.16) !important;
+}
+.light .bg-black\/45 {
+  background-color: rgba(255, 255, 255, 0.65) !important;
+  backdrop-filter: blur(4px) !important;
+}
+.light .bg-black\/60 {
+  background-color: rgba(255, 255, 255, 0.75) !important;
+  backdrop-filter: blur(8px) !important;
+}
+.light .bg-black\/85 {
+  background-color: rgba(15, 23, 42, 0.4) !important;
+}
+
+/* Gradients */
+.light .bg-gradient-to-tr.from-\[\#0a1a24\].to-\[\#040c14\] {
+  background-image: linear-gradient(to top right, var(--bg-secondary), var(--bg-tertiary)) !important;
+}
+
+/* Text color class mappings */
+.light .text-white,
+.light .text-white\/95,
+.light .text-white\/90,
+.light .text-white\/85,
+.light .text-white\/80,
+.light .text-zinc-100,
+.light .text-zinc-200,
+.light .text-slate-100,
+.light .text-slate-200 {
+  color: var(--text-primary) !important;
+}
+
+.light .text-white\/75,
+.light .text-white\/70,
+.light .text-white\/60,
+.light .text-zinc-300,
+.light .text-zinc-400,
+.light .text-slate-300,
+.light .text-slate-400,
+.light .text-gray-300,
+.light .text-gray-400 {
+  color: var(--text-secondary) !important;
+}
+
+.light .text-white\/50,
+.light .text-white\/45,
+.light .text-white\/40,
+.light .text-white\/30,
+.light .text-zinc-500,
+.light .text-slate-500,
+.light .text-gray-500 {
+  color: var(--text-muted) !important;
+}
+
+/* Border color class mappings */
+.light .border-white\/5,
+.light .border-white\/10,
+.light .border-white\/20,
+.light .border-zinc-800,
+.light .border-zinc-700,
+.light .border-slate-800,
+.light .border-slate-700,
+.light .border-\[\#0a1a24\],
+.light .border-white\/5 {
+  border-color: var(--border-color) !important;
+}
+

@@ -307,6 +307,7 @@ export default function DashboardPage() {
   const [showSymbolDropdown, setShowSymbolDropdown] = useState(false);
   const [showConfidenceDropdown, setShowConfidenceDropdown] = useState(false);
   const [showVolumeDropdown, setShowVolumeDropdown] = useState(false);
+  const [showMobileSettings, setShowMobileSettings] = useState(false);
   const [symbolSearch, setSymbolSearch] = useState('');
   const [symbolTab, setSymbolTab] = useState<'all' | 'forex' | 'synthetic'>('all');
   // enabledStrategies removed
@@ -1988,7 +1989,7 @@ export default function DashboardPage() {
                   className="px-2 py-0.5 rounded font-mono text-[10px] transition-all"
                   style={{
                     background: activeTimeframe === tf ? 'rgba(0, 229, 255, 0.12)' : 'transparent',
-                    color: activeTimeframe === tf ? '#00E5FF' : 'rgba(255, 255, 255, 0.45)',
+                    color: activeTimeframe === tf ? '#00E5FF' : (theme === 'light' ? 'var(--text-muted)' : 'rgba(255, 255, 255, 0.45)'),
                     border: activeTimeframe === tf ? '1px solid rgba(0, 229, 255, 0.25)' : '1px solid transparent',
                   }}
                 >
@@ -1998,7 +1999,7 @@ export default function DashboardPage() {
             </div>
 
             {/* Confidence Limit Popover */}
-            <div className="relative">
+            <div className="relative hidden md:block">
               <button
                 onClick={() => setShowConfidenceDropdown(!showConfidenceDropdown)}
                 className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-white/5 border border-white/10 text-xs text-gray-300 hover:text-white hover:bg-white/10"
@@ -2034,7 +2035,7 @@ export default function DashboardPage() {
             </div>
 
             {/* Volume/Audio Control Popover */}
-            <div className="relative">
+            <div className="relative hidden md:block">
               <button
                 onClick={() => setShowVolumeDropdown(!showVolumeDropdown)}
                 className="flex items-center gap-1 px-2 py-1.5 rounded bg-white/5 border border-white/10 text-xs text-gray-300 hover:text-white hover:bg-white/10"
@@ -2121,6 +2122,112 @@ export default function DashboardPage() {
               >
                 <Bell size={14} />
               </button>
+              
+              <div className="relative flex items-center">
+                <button
+                  onClick={() => {
+                    setShowMobileSettings(!showMobileSettings);
+                    setShowSymbolDropdown(false);
+                    setShowConfidenceDropdown(false);
+                    setShowVolumeDropdown(false);
+                  }}
+                  className={`p-1.5 rounded transition-all ${
+                    showMobileSettings ? 'text-[#00f0ff] bg-white/10' : 'text-gray-400 hover:text-white'
+                  }`}
+                  title="System Settings"
+                >
+                  <Settings size={14} />
+                </button>
+                {showMobileSettings && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setShowMobileSettings(false)} />
+                    <div className="absolute top-full mt-2 right-0 z-50 w-64 p-4 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] shadow-xl glass-panel flex flex-col gap-4">
+                      <div className="flex justify-between items-center border-b border-white/5 pb-2 font-display text-[10px] uppercase tracking-widest text-[#00E5FF] font-bold">
+                        <span>System Controls</span>
+                      </div>
+                      
+                      {/* Theme Switch */}
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="text-gray-400 font-medium">Theme mode:</span>
+                        <button
+                          onClick={toggleTheme}
+                          className="px-2.5 py-1 rounded bg-white/5 hover:bg-white/10 text-xs border border-white/10 text-white flex items-center gap-1.5 font-bold uppercase tracking-wider"
+                        >
+                          {theme === 'dark' ? <Sun size={12} className="text-[#00E5FF]" /> : <Moon size={12} className="text-[#00E5FF]" />}
+                          {theme === 'dark' ? 'Light' : 'Dark'}
+                        </button>
+                      </div>
+
+                      {/* Volume Slider */}
+                      <div className="space-y-1.5">
+                        <div className="flex justify-between items-center text-[10px] uppercase tracking-wider text-gray-400 font-mono">
+                          <span>Alert Volume</span>
+                          <span className="text-[#00E5FF] font-bold">{Math.round(volume * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={volume * 100}
+                          onChange={(e) => updateVolume(Number(e.target.value) / 100)}
+                          className="w-full h-1 bg-white/10 rounded-lg appearance-none cursor-pointer accent-[#00E5FF]"
+                        />
+                      </div>
+
+                      {/* Mute alerts */}
+                      <button
+                        onClick={() => toggleMute()}
+                        className={`w-full py-1.5 px-2 rounded text-[10px] font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 ${
+                          isMuted 
+                            ? 'bg-red-500/10 hover:bg-red-500/25 border border-red-500/30 text-[#ef4444]' 
+                            : 'bg-green-500/10 hover:bg-green-500/25 border border-green-500/30 text-[#10b981]'
+                        }`}
+                      >
+                        {isMuted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                        {isMuted ? 'Unmute Alerts' : 'Mute Alerts'}
+                      </button>
+
+                      {/* Confidence Threshold */}
+                      <div className="space-y-1.5 border-t border-white/5 pt-3">
+                        <div className="flex justify-between items-center text-[10px] uppercase tracking-wider text-gray-400 font-mono">
+                          <span>Confidence Limit</span>
+                          <span className="text-[#00E5FF] font-bold">{confidenceThreshold}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={50}
+                          max={95}
+                          step={5}
+                          value={confidenceThreshold}
+                          onChange={(e) => setConfidenceThreshold(Number(e.target.value))}
+                          className="w-full h-1 bg-white/10 rounded-lg appearance-none cursor-pointer accent-[#00E5FF]"
+                        />
+                      </div>
+
+                      {/* Token Configuration */}
+                      <button
+                        onClick={() => {
+                          setTempToken(token);
+                          setShowTokenModal(true);
+                          setShowMobileSettings(false);
+                        }}
+                        className="w-full py-2 bg-white/5 hover:bg-white/10 text-white rounded text-[10px] font-bold uppercase tracking-wider transition-all border border-white/10 flex items-center justify-center gap-1.5"
+                      >
+                        <Settings size={12} className="text-[#00E5FF]" /> Token Config
+                      </button>
+
+                      {/* Logout */}
+                      <button
+                        onClick={handleLogout}
+                        className="w-full py-2 bg-red-500/10 hover:bg-red-500/25 text-[#ef4444] rounded text-[10px] font-bold uppercase tracking-wider transition-all border border-red-500/20 flex items-center justify-center gap-1.5"
+                      >
+                        <LogOut size={12} /> Log Out Operator
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
             {/* Live Bid/Ask (Desktop only) */}
             <div className="hidden lg:block text-right font-mono text-[10px]">
@@ -2232,8 +2339,8 @@ export default function DashboardPage() {
             {latestSignal ? (
               <div className="flex flex-col justify-center h-full">
                 {/* Top Info Line */}
-                <div className="flex items-center justify-between mb-1.5">
-                  <div className="flex items-center gap-6 text-xs font-mono">
+                <div className="flex flex-wrap md:flex-nowrap items-center justify-between gap-y-2 mb-1.5">
+                  <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs font-mono">
                     <div>
                       <span className="text-gray-500 text-[9px] uppercase tracking-wider block">Market Status</span>
                       <span className="text-[#10b981] font-bold text-[11px] uppercase tracking-wider animate-pulse">CONFIRMED</span>
@@ -3523,7 +3630,7 @@ export default function DashboardPage() {
               className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display shrink-0"
               style={{
                 borderColor: activeTab === 'positions' ? 'var(--accent-cyan)' : 'transparent',
-                color: activeTab === 'positions' ? '#ffffff' : 'rgba(255,255,255,0.4)',
+                color: activeTab === 'positions' ? (theme === 'light' ? 'var(--text-primary)' : '#ffffff') : (theme === 'light' ? 'var(--text-muted)' : 'rgba(255,255,255,0.4)'),
                 textShadow: activeTab === 'positions' ? '0 0 8px rgba(0, 240, 255, 0.4)' : 'none',
               }}
             >
@@ -3541,7 +3648,7 @@ export default function DashboardPage() {
               className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display shrink-0"
               style={{
                 borderColor: activeTab === 'history' ? 'var(--accent-cyan)' : 'transparent',
-                color: activeTab === 'history' ? '#ffffff' : 'rgba(255,255,255,0.4)',
+                color: activeTab === 'history' ? (theme === 'light' ? 'var(--text-primary)' : '#ffffff') : (theme === 'light' ? 'var(--text-muted)' : 'rgba(255,255,255,0.4)'),
                 textShadow: activeTab === 'history' ? '0 0 8px rgba(0, 240, 255, 0.4)' : 'none',
               }}
             >
@@ -3559,7 +3666,7 @@ export default function DashboardPage() {
               className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display shrink-0"
               style={{
                 borderColor: activeTab === 'stats' ? 'var(--accent-cyan)' : 'transparent',
-                color: activeTab === 'stats' ? '#ffffff' : 'rgba(255,255,255,0.4)',
+                color: activeTab === 'stats' ? (theme === 'light' ? 'var(--text-primary)' : '#ffffff') : (theme === 'light' ? 'var(--text-muted)' : 'rgba(255,255,255,0.4)'),
                 textShadow: activeTab === 'stats' ? '0 0 8px rgba(0, 240, 255, 0.4)' : 'none',
               }}
             >
@@ -3577,7 +3684,7 @@ export default function DashboardPage() {
               className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display flex items-center gap-1.5 shrink-0"
               style={{
                 borderColor: activeTab === 'terminal' ? 'var(--accent-cyan)' : 'transparent',
-                color: activeTab === 'terminal' ? '#ffffff' : 'rgba(255,255,255,0.4)',
+                color: activeTab === 'terminal' ? (theme === 'light' ? 'var(--text-primary)' : '#ffffff') : (theme === 'light' ? 'var(--text-muted)' : 'rgba(255,255,255,0.4)'),
                 textShadow: activeTab === 'terminal' ? '0 0 8px rgba(0, 240, 255, 0.4)' : 'none',
               }}
             >
@@ -3595,7 +3702,7 @@ export default function DashboardPage() {
               className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display flex items-center gap-1.5 shrink-0"
               style={{
                 borderColor: activeTab === 'backtest' ? 'var(--accent-cyan)' : 'transparent',
-                color: activeTab === 'backtest' ? '#ffffff' : 'rgba(255,255,255,0.4)',
+                color: activeTab === 'backtest' ? (theme === 'light' ? 'var(--text-primary)' : '#ffffff') : (theme === 'light' ? 'var(--text-muted)' : 'rgba(255,255,255,0.4)'),
                 textShadow: activeTab === 'backtest' ? '0 0 8px rgba(0, 240, 255, 0.4)' : 'none',
               }}
             >
@@ -3630,11 +3737,11 @@ export default function DashboardPage() {
                   <table className="w-full text-left font-mono text-xs border-collapse">
                     <thead>
                       <tr className="border-b border-white/5 text-gray-500 text-[10px] uppercase tracking-wider">
-                        <th className="pb-2">Contract ID</th>
+                        <th className="pb-2 hidden sm:table-cell">Contract ID</th>
                         <th className="pb-2">Instrument</th>
                         <th className="pb-2">Type</th>
-                        <th className="pb-2">Buy Price</th>
-                        <th className="pb-2">Current Spot</th>
+                        <th className="pb-2 hidden md:table-cell">Buy Price</th>
+                        <th className="pb-2 hidden md:table-cell">Current Spot</th>
                         <th className="pb-2 text-right">Stake</th>
                         <th className="pb-2 text-right">Live Profit</th>
                         <th className="pb-2 text-right">Action</th>
@@ -3643,11 +3750,11 @@ export default function DashboardPage() {
                     <tbody>
                       {Array.from({ length: 3 }).map((_, i) => (
                         <tr key={i} className="animate-pulse opacity-50 border-b border-white/5">
-                          <td className="py-2.5"><div className="h-3 w-16 bg-white/5 rounded animate-pulse" /></td>
+                          <td className="py-2.5 hidden sm:table-cell"><div className="h-3 w-16 bg-white/5 rounded animate-pulse" /></td>
                           <td className="py-2.5"><div className="h-3 w-20 bg-white/5 rounded animate-pulse" /></td>
                           <td className="py-2.5"><div className="h-3 w-12 bg-white/5 rounded animate-pulse" /></td>
-                          <td className="py-2.5"><div className="h-3 w-16 bg-white/5 rounded animate-pulse" /></td>
-                          <td className="py-2.5"><div className="h-3 w-16 bg-white/5 rounded animate-pulse" /></td>
+                          <td className="py-2.5 hidden md:table-cell"><div className="h-3 w-16 bg-white/5 rounded animate-pulse" /></td>
+                          <td className="py-2.5 hidden md:table-cell"><div className="h-3 w-16 bg-white/5 rounded animate-pulse" /></td>
                           <td className="py-2.5 text-right"><div className="h-3 w-12 bg-white/5 rounded ml-auto animate-pulse" /></td>
                           <td className="py-2.5 text-right"><div className="h-3 w-12 bg-white/5 rounded ml-auto animate-pulse" /></td>
                           <td className="py-2.5 text-right"><div className="h-3 w-14 bg-white/5 rounded ml-auto animate-pulse" /></td>
@@ -3666,11 +3773,11 @@ export default function DashboardPage() {
                   <table className="w-full text-left font-mono text-xs border-collapse">
                     <thead>
                       <tr className="border-b border-white/5 text-gray-500 text-[10px] uppercase tracking-wider">
-                        <th className="pb-2">Contract ID</th>
+                        <th className="pb-2 hidden sm:table-cell">Contract ID</th>
                         <th className="pb-2">Instrument</th>
                         <th className="pb-2">Type</th>
-                        <th className="pb-2">Buy Price</th>
-                        <th className="pb-2">Current Spot</th>
+                        <th className="pb-2 hidden md:table-cell">Buy Price</th>
+                        <th className="pb-2 hidden md:table-cell">Current Spot</th>
                         <th className="pb-2 text-right">Stake</th>
                         <th className="pb-2 text-right">Live Profit</th>
                         <th className="pb-2 text-right">Action</th>
@@ -3682,7 +3789,7 @@ export default function DashboardPage() {
                         const isWin = profit >= 0;
                         return (
                           <tr key={pos.contract_id} className="border-b border-white/5 hover:bg-white/[0.02] transition-colors">
-                            <td className="py-2 text-[#00E5FF] font-semibold">{pos.contract_id}</td>
+                            <td className="py-2 text-[#00E5FF] font-semibold hidden sm:table-cell">{pos.contract_id}</td>
                             <td className="py-2">{pos.symbol || activeInstLabel}</td>
                             <td className="py-2">
                               <span
@@ -3692,8 +3799,8 @@ export default function DashboardPage() {
                                 {pos.contract_type === 'CALL' ? 'BUY / RISE' : 'SELL / FALL'}
                               </span>
                             </td>
-                            <td className="py-2">${Number(pos.buy_price).toFixed(2)}</td>
-                            <td className="py-2">${Number(pos.current_spot || pos.buy_price).toFixed(2)}</td>
+                            <td className="py-2 hidden md:table-cell">${Number(pos.buy_price).toFixed(2)}</td>
+                            <td className="py-2 hidden md:table-cell">${Number(pos.current_spot || pos.buy_price).toFixed(2)}</td>
                             <td className="py-2 text-right">${Number(pos.amount).toFixed(2)}</td>
                             <td className="py-2 text-right font-bold" style={{ color: isWin ? '#10b981' : '#ef4444' }}>
                               {isWin ? '+' : ''}${profit.toFixed(2)}
@@ -3729,12 +3836,12 @@ export default function DashboardPage() {
                     <thead>
                       <tr className="border-b border-white/5 text-gray-500 text-[10px] uppercase tracking-wider">
                         <th className="pb-2">Time</th>
-                        <th className="pb-2">Strategy</th>
+                        <th className="pb-2 hidden sm:table-cell">Strategy</th>
                         <th className="pb-2">Instrument</th>
                         <th className="pb-2">Type</th>
-                        <th className="pb-2">Entry</th>
-                        <th className="pb-2">TP</th>
-                        <th className="pb-2">SL</th>
+                        <th className="pb-2 hidden md:table-cell">Entry</th>
+                        <th className="pb-2 hidden md:table-cell">TP</th>
+                        <th className="pb-2 hidden md:table-cell">SL</th>
                         <th className="pb-2">Confluence</th>
                         <th className="pb-2 text-right">Tier</th>
                       </tr>
@@ -3743,7 +3850,7 @@ export default function DashboardPage() {
                       {overlaySignals.map((sig, idx) => (
                         <tr key={sig.id || idx} className="border-b border-white/5 hover:bg-white/[0.02] transition-colors">
                           <td className="py-2 text-white/50">{new Date(sig.createdAt).toLocaleTimeString()}</td>
-                          <td className="py-2">{sig.strategyName}</td>
+                          <td className="py-2 hidden sm:table-cell">{sig.strategyName}</td>
                           <td className="py-2 text-white/95">{sig.instrument}</td>
                           <td className="py-2">
                             <span
@@ -3753,9 +3860,9 @@ export default function DashboardPage() {
                               {sig.type}
                             </span>
                           </td>
-                          <td className="py-2">{sig.entryPrice.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
-                          <td className="py-2 text-[#10b981]">{sig.takeProfit.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
-                          <td className="py-2 text-[#ef4444]">{sig.stopLoss.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
+                          <td className="py-2 hidden md:table-cell">{sig.entryPrice.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
+                          <td className="py-2 text-[#10b981] hidden md:table-cell">{sig.takeProfit.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
+                          <td className="py-2 text-[#ef4444] hidden md:table-cell">{sig.stopLoss.toFixed(sig.instrument.includes('frx') ? 5 : 2)}</td>
                           <td className="py-2">{sig.confluenceScore}%</td>
                           <td className="py-2 text-right font-bold">
                             <span
@@ -3774,7 +3881,7 @@ export default function DashboardPage() {
           )}
 
           {activeTab === 'stats' && (
-            <div className="grid grid-cols-5 gap-4 h-full p-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4 h-full p-2">
               <div className="border border-[var(--border-color)] bg-black/5 dark:bg-white/[0.01] rounded-lg p-3 flex flex-col justify-between">
                 <span className="text-[10px] text-gray-500 uppercase tracking-widest font-bold flex items-center gap-1">
                   <Percent size={12} className="text-[#00E5FF]" /> Win Rate
@@ -4182,25 +4289,27 @@ export default function DashboardPage() {
       {showConfirmModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm animate-fade-in">
           <div
-            className="w-full max-w-md p-6 rounded-xl border border-[rgba(0,229,255,0.25)] shadow-2xl relative overflow-hidden"
+            className={`w-full max-w-md p-6 rounded-xl border relative overflow-hidden shadow-2xl ${
+              theme === 'light' ? 'border-[var(--border-color)]' : 'border-[rgba(0,229,255,0.25)]'
+            }`}
             style={{
-              background: 'rgba(10, 26, 36, 0.98)',
-              boxShadow: '0 0 50px rgba(0, 229, 255, 0.15)',
+              background: theme === 'light' ? 'var(--bg-secondary)' : 'rgba(10, 26, 36, 0.98)',
+              boxShadow: theme === 'light' ? '0 8px 32px rgba(0, 0, 0, 0.1)' : '0 0 50px rgba(0, 229, 255, 0.15)',
             }}
           >
             {/* Background scanner lines */}
             <div className="absolute inset-0 pointer-events-none bg-scanlines opacity-5" />
 
-            <div className="flex items-center justify-between mb-4 border-b border-[#0a1a24] pb-3">
+            <div className="flex items-center justify-between mb-4 border-b border-[var(--border-color)] pb-3">
               <div className="flex items-center gap-2">
                 <Sliders size={18} className="text-[#00E5FF]" />
-                <h3 className="font-[Rajdhani,sans-serif] text-lg font-bold text-white uppercase tracking-wider">
+                <h3 className="font-[Rajdhani,sans-serif] text-lg font-bold text-[var(--text-primary)] uppercase tracking-wider">
                   Execute Order Ticket
                 </h3>
               </div>
               <button
                 onClick={() => setShowConfirmModal(false)}
-                className="text-gray-500 hover:text-white transition-colors"
+                className="text-gray-500 hover:text-[var(--text-primary)] transition-colors"
               >
                 <X size={18} />
               </button>
@@ -4557,7 +4666,7 @@ export default function DashboardPage() {
       {/*  "CONNECTING TO MARKETS..." INITIAL LOAD OVERLAY             */}
       {/* ============================================================ */}
       {isConnectingOverlay && (
-        <div className="fixed inset-0 z-[100] bg-[#040c14] flex flex-col items-center justify-center font-mono text-[#00E5FF]">
+        <div className="fixed inset-0 z-[100] bg-[var(--bg-primary)] flex flex-col items-center justify-center font-mono text-[#00E5FF]">
           <div className="absolute inset-0 bg-scanlines opacity-20 pointer-events-none" />
           <div className="w-64 h-64 border border-[#00E5FF]/30 rounded-full flex items-center justify-center relative overflow-hidden mb-6">
             <div className="absolute inset-0 bg-gradient-to-tr from-[#00E5FF]/20 to-transparent rounded-full animate-spin" style={{ animationDuration: '3s' }} />
