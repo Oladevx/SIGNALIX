@@ -130,6 +130,12 @@ const TradingChart = memo(
     const prevFirstTimeRef = useRef<number>(0);
     const prevLastTimeRef = useRef<number>(0);
 
+    // Track latest candles list in a mutable ref to access inside timescale events
+    const candlesRef = useRef(candles);
+    useEffect(() => {
+      candlesRef.current = candles;
+    }, [candles]);
+
     /* ---- expose updateCandle via imperative handle ---- */
     useImperativeHandle(ref, () => ({
       updateCandle(candle: Candle) {
@@ -232,11 +238,66 @@ const TradingChart = memo(
       });
       observer.observe(containerRef.current);
 
+      /* ---- timescale scrolling constraints ---- */
+      const timeScale = chart.timeScale();
+      const handleVisibleLogicalRangeChange = (range: any) => {
+        if (!range) return;
+        const len = candlesRef.current.length;
+        if (len === 0) return;
+
+        let { from, to } = range;
+        let changed = false;
+
+        // Keep at least 10 candles visible on screen to prevent disappearing completely
+        const minVisibleBars = 10;
+
+        if (from > len - minVisibleBars) {
+          const diff = from - (len - minVisibleBars);
+          from -= diff;
+          to -= diff;
+          changed = true;
+        }
+
+        if (to < minVisibleBars) {
+          const diff = minVisibleBars - to;
+          from += diff;
+          to += diff;
+          changed = true;
+        }
+
+        if (changed) {
+          timeScale.setVisibleLogicalRange({ from, to });
+        }
+      };
+      timeScale.subscribeVisibleLogicalRangeChange(handleVisibleLogicalRangeChange);
+
+      /* ---- double click to reset autoscale and zoom ---- */
+      const handleDoubleClick = () => {
+        chart.priceScale('right').applyOptions({
+          autoScale: true,
+        });
+        const len = candlesRef.current.length;
+        if (len > 0) {
+          chart.timeScale().setVisibleLogicalRange({
+            from: len - 150,
+            to: len + 15,
+          });
+        }
+      };
+      const container = containerRef.current;
+      if (container) {
+        container.addEventListener('dblclick', handleDoubleClick);
+      }
+
       /* ---- cleanup ---- */
       return () => {
         observer.disconnect();
         if (onCrosshairMove) {
           chart.unsubscribeCrosshairMove(onCrosshairMove);
+        }
+        timeScale.unsubscribeVisibleLogicalRangeChange(handleVisibleLogicalRangeChange);
+        if (container) {
+          container.removeEventListener('dblclick', handleDoubleClick);
         }
 
         // Clean up zone series
@@ -306,8 +367,7 @@ const TradingChart = memo(
 
       const shouldResetViewport =
         isNewInstrumentOrTimeframe ||
-        prevLengthRef.current === 0 ||
-        Math.abs(currentFirstTime - prevFirstTimeRef.current) > tfSeconds * 2;
+        prevLengthRef.current === 0;
 
       if (isReset) {
         const mapped: CandlestickData<Time>[] = candles.map((c) => ({
