@@ -1,11 +1,8 @@
 import { Candle, Signal } from '../lib/strategies/types';
 import { calculateMultiTimeframeConfluence } from '../lib/engine/multi-timeframe';
-import { calculateTradeReadiness } from '../lib/engine/readiness';
 import {
   STRONG_CONVICTION_SPREAD,
-  WEAK_CONVICTION_SPREAD,
-  READINESS_READY_MIN,
-  READINESS_NEAR_READY_MIN
+  WEAK_CONVICTION_SPREAD
 } from '../thorix.config';
 
 function assert(condition: boolean, message: string) {
@@ -16,6 +13,7 @@ function assert(condition: boolean, message: string) {
     console.log(`✓ Passed: ${message}`);
   }
 }
+
 
 // Helper to generate candles with a specific swing pattern
 function generateTestCandles(
@@ -164,35 +162,6 @@ console.log('====================================================\n');
   assert(result.marketRegime === 'RANGING', 'Default regime should be RANGING');
 })();
 
-// 3. Test Trade Readiness Engine
-(function testTradeReadiness() {
-  const signal: Signal = {
-    id: 'test-ready',
-    strategy: 'ICT Order Blocks',
-    type: 'BUY',
-    entry: 140, // Inside or near recent swing low
-    tp: 210,
-    sl: 120,
-    rrRatio: 3.5,
-    confidence: 80,
-    candleIndex: 99,
-    timestamp: Math.floor(Date.now() / 1000)
-  };
-
-  const analysis = calculateTradeReadiness(signal, bullishCandles);
-
-  console.log('\n--- Trade Readiness Results ---');
-  console.log(`Readiness Score: ${analysis.score}/100`);
-  console.log(`Readiness State: ${analysis.state}`);
-  analysis.details.forEach(d => {
-    console.log(` - ${d.factor}: ${d.score}/${d.maxScore} (${d.info})`);
-  });
-
-  assert(analysis.score >= 0 && analysis.score <= 100, 'Readiness score should be in 0-100 range');
-  assert(analysis.state !== undefined, 'Readiness state should be defined');
-  assert(analysis.details.length === 5, 'Should have details for 5 readiness factors');
-})();
-
 console.log('\n====================================================');
-console.log('✓ ALL EXTENDED MULTI-TIMEFRAME & READY TESTS PASSED');
+console.log('✓ ALL EXTENDED MULTI-TIMEFRAME TESTS PASSED');
 console.log('====================================================');

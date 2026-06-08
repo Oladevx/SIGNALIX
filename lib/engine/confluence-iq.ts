@@ -1,5 +1,4 @@
-import { Candle, Signal } from '../strategies/types';
-import { calculateATR } from '../strategies/types';
+import { Candle, Signal, calculateATR, calculateSMA } from '../strategies/types';
 import {
   findSwings,
   calculateMarketStructure,
@@ -11,6 +10,7 @@ import { detectFairValueGaps } from './fvg-engine';
 import { calculateVolatilityIntelligence } from './volatility-intelligence';
 import { detectOrderBlocks, OrderBlock } from './order-blocks';
 import { MultiTimeframeAnalysis } from './multi-timeframe';
+import { estimateSpikeProbability } from './spike-engine';
 
 export interface ConfluenceFactor {
   name: string;
@@ -36,7 +36,8 @@ export interface ConfluenceIQResult {
 export function calculateConfluenceIQ(
   setup: Signal,
   candles: Candle[],
-  mtfResult?: MultiTimeframeAnalysis
+  mtfResult?: MultiTimeframeAnalysis,
+  instrument?: string
 ): ConfluenceIQResult {
   const rejectionReasons: string[] = [];
   const len = candles.length;
@@ -72,37 +73,31 @@ export function calculateConfluenceIQ(
   // ───────────────────────────────────────────────────────────────────────────
   // Self-Correcting Dynamic Weights (ML Regime Classification)
   // ───────────────────────────────────────────────────────────────────────────
-  let maxTrend = 15;
-  let maxBOS = 15;
-  let maxCHOCH = 15;
-  let maxLiq = 20;
-  let maxOB = 15;
+  let maxTrend = 30;
+  let maxShift = 20; // BOS / CHOCH (merged Structure Shift)
+  let maxLiq = 10;
+  let maxOB = 20;
   let maxFVG = 10;
-  let maxVol = 5;
-  let maxMom = 5;
+  let maxContinuation = 10;
 
   const regime = volAnalysis.state;
 
   if (regime === 'RANGING' || regime === 'CONTRACTING') {
     // Range-Bound Regime: De-escalate trend indicators, boost support/resistance, blocks and sweeps
-    maxTrend = 5;
-    maxBOS = 10;
-    maxCHOCH = 10;
+    maxTrend = 10;
+    maxShift = 10;
     maxLiq = 25;
-    maxOB = 25;
+    maxOB = 35;
     maxFVG = 10;
-    maxVol = 10;
-    maxMom = 5;
+    maxContinuation = 10;
   } else if (regime === 'TRENDING' || regime === 'EXPANDING' || regime === 'EXPLOSIVE') {
     // Trending/Breakout Regime: Escalated significance for structural trend alignment and swing shifts
-    maxTrend = 25;
-    maxBOS = 20;
-    maxCHOCH = 15;
+    maxTrend = 30;
+    maxShift = 20;
     maxLiq = 10;
-    maxOB = 10;
+    maxOB = 20;
     maxFVG = 10;
-    maxVol = 5;
-    maxMom = 5;
+    maxContinuation = 10;
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -139,32 +134,39 @@ export function calculateConfluenceIQ(
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 2: Break of Structure (maxBOS points max)
+  // Factor 2: Structure Shift (maxShift points max) - Merged & Mutually Exclusive
   // ───────────────────────────────────────────────────────────────────────────
   const hasBOS = recentShifts.some(
     (s) => setup.type === 'BUY' ? s.type === 'BULLISH_BOS' : s.type === 'BEARISH_BOS'
   );
-  const bosScore = hasBOS ? maxBOS : 0;
-  const bosDetails = hasBOS
-    ? 'Break of Structure (BOS) confirmed in setup direction.'
-    : 'No active Break of Structure in setup direction within lookback.';
-  if (!hasBOS) {
-    rejectionReasons.push('❌ No BOS');
-  }
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // Factor 3: Change of Character (maxCHOCH points max)
-  // ───────────────────────────────────────────────────────────────────────────
   const hasCHOCH = recentShifts.some(
     (s) => setup.type === 'BUY' ? s.type === 'BULLISH_CHOCH' : s.type === 'BEARISH_CHOCH'
   );
-  const chochScore = hasCHOCH ? maxCHOCH : 0;
-  const chochDetails = hasCHOCH
-    ? 'Change of Character (CHOCH) trend reversal confirmed.'
-    : 'No recent Change of Character trend reversal detected.';
+
+  let shiftScore = 0;
+  let shiftDetails = '';
+  const hasShift = hasBOS || hasCHOCH;
+
+  if (hasBOS && isTrendAligned) {
+    shiftScore = maxShift;
+    shiftDetails = 'Break of Structure (BOS) confirmed trend continuation.';
+  } else if (hasCHOCH && !isTrendAligned) {
+    shiftScore = maxShift;
+    shiftDetails = 'Change of Character (CHOCH) confirmed trend reversal.';
+  } else if (hasShift) {
+    shiftScore = Math.round(maxShift * 0.7);
+    shiftDetails = `Structure shift detected (${hasBOS ? 'BOS' : 'CHOCH'}) but trend alignment is non-standard.`;
+  } else {
+    shiftScore = 0;
+    shiftDetails = 'No recent Break of Structure or Change of Character detected.';
+  }
+
+  if (!hasShift) {
+    rejectionReasons.push('❌ No BOS/CHOCH Shift');
+  }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 4: Liquidity Sweeps (maxLiq points max)
+  // Factor 3: Liquidity Sweeps (maxLiq points max)
   // ───────────────────────────────────────────────────────────────────────────
   const matchingSweeps = sweeps.filter((s) =>
     setup.type === 'BUY' ? s.type === 'BULLISH' : s.type === 'BEARISH'
@@ -178,7 +180,7 @@ export function calculateConfluenceIQ(
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 5: Order Block Proximity (maxOB points max)
+  // Factor 4: Order Block Proximity (maxOB points max)
   // ───────────────────────────────────────────────────────────────────────────
   const matchingObs = activeObs.filter(
     (ob) => !ob.isExhausted && ob.type === (setup.type === 'BUY' ? 'BULLISH' : 'BEARISH')
@@ -224,7 +226,7 @@ export function calculateConfluenceIQ(
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 6: FVG Imbalance Proximity (maxFVG points max)
+  // Factor 5: FVG Imbalance Proximity (maxFVG points max)
   // ───────────────────────────────────────────────────────────────────────────
   const matchingFvgs = activeFvgs.filter(
     (f) => (f.status === 'OPEN' || f.status === 'PARTIAL') && f.type === (setup.type === 'BUY' ? 'BULLISH' : 'BEARISH')
@@ -272,46 +274,87 @@ export function calculateConfluenceIQ(
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 7: Volatility State (maxVol points max)
+  // Factor 6: Trend Continuation Bonus (maxContinuation points max) - NEW
   // ───────────────────────────────────────────────────────────────────────────
-  let volScore = maxVol;
-  let volDetails = `Volatility environment is favorable (State: ${volAnalysis.state}).`;
-  if (volAnalysis.state === 'CONTRACTING') {
-    volScore = 0;
-    volDetails = 'Market in contracting Bollinger Squeeze. Low breakout probability.';
-    rejectionReasons.push('❌ Contracting Squeeze');
+  let continuationScore = 0;
+  let continuationDetails = 'Trend continuation bonus conditions not met.';
+  const isStrongTrend = isTrendAligned && (mtfResult ? mtfResult.agreementPercentage >= 80 : true);
+  const isTestingFreshZone = (obScore >= Math.round(maxOB * 0.5)) || (fvgScore >= Math.round(maxFVG * 0.5));
+
+  if (isStrongTrend && isTestingFreshZone) {
+    continuationScore = maxContinuation;
+    continuationDetails = `Trend continuation bonus awarded: trading a fresh zone in a strong trend (Agreement: ${mtfResult ? mtfResult.agreementPercentage : 100}%).`;
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 8: Momentum Strength (maxMom points max)
+  // Precision Filter Veto Gates (Rejection-First Framework)
   // ───────────────────────────────────────────────────────────────────────────
-  let momScore = 0;
-  let momDetails = 'Favorable directional momentum velocity is not established.';
-  if (volAnalysis.momentumScore >= 55) {
-    momScore = maxMom;
-    momDetails = `Strong momentum velocity confirmed (Score: ${volAnalysis.momentumScore}/100).`;
-  } else if (volAnalysis.momentumScore >= 35) {
-    momScore = Math.round(maxMom * 0.6);
-    momDetails = `Moderate momentum velocity detected (Score: ${volAnalysis.momentumScore}/100).`;
+  let isVetoed = false;
+
+  // Gate 1: Conflict Squeeze Veto (spread < 30)
+  if (mtfResult) {
+    if (mtfResult.confidenceSpread < 30 || mtfResult.dominantMTFBias === 'Neutral') {
+      isVetoed = true;
+      rejectionReasons.push('❌ Timeframe Conflict');
+    }
   }
 
-  // Check structure strength for warning alerts
-  const isStructureStrong = checkStructureStrength(candles, swings, marketStructure.trend);
-  if (!isStructureStrong) {
-    rejectionReasons.push('❌ Weak Structure');
-  }
-
-  // Check dealing zone mismatch warning
+  // Gate 2: Premium/Discount Zone Veto
   if (marketStructure.dealingRange) {
     const { high, low } = marketStructure.dealingRange;
     const range = high - low;
-    const setupPosition = range > 0 ? (setup.entry - low) / range : 0.5;
-    const isBuyInPremium = setup.type === 'BUY' && setupPosition > 0.52;
-    const isSellInDiscount = setup.type === 'SELL' && setupPosition < 0.48;
+    const position = range > 0 ? (setup.entry - low) / range : 0.5;
+    
+    // Check if breakout strategy with high volume is active
+    const expVol = candles[len - 1].volume || 1;
+    const volumes = candles.map((c) => c.volume || 1);
+    const avgVolume20 = calculateSMA(volumes, 20)[len - 1] || 1;
+    const volumeSig = expVol / avgVolume20;
+    
+    const isBreakoutStrategy = setup.strategy === 'Support/Resistance';
+    const hasDisplacement = (setup.type === 'BUY' 
+      ? candles[len - 1].close - candles[len - 1].open 
+      : candles[len - 1].open - candles[len - 1].close) >= 1.5 * currentAtr;
+    const isStrongBreakout = isBreakoutStrategy && volumeSig >= 2.0 && hasDisplacement;
 
-    if (isBuyInPremium || isSellInDiscount) {
-      if (!rejectionReasons.includes('❌ Contradicting Timeframes')) {
-        rejectionReasons.push('❌ Contradicting Timeframes');
+    if (!isStrongBreakout) {
+      if (setup.type === 'BUY' && position > 0.52) {
+        isVetoed = true;
+        rejectionReasons.push('❌ Premium/Discount Mismatch');
+      } else if (setup.type === 'SELL' && position < 0.48) {
+        isVetoed = true;
+        rejectionReasons.push('❌ Premium/Discount Mismatch');
+      }
+    }
+  }
+
+  // Gate 3: Structure Strength Veto
+  const isStructureStrong = checkStructureStrength(candles, swings, marketStructure.trend);
+  if (!isStructureStrong) {
+    isVetoed = true;
+    rejectionReasons.push('❌ Weak Structure');
+  }
+
+  // Gate 4: Volatility Squeeze Veto
+  if (volAnalysis.state === 'CONTRACTING') {
+    isVetoed = true;
+    rejectionReasons.push('❌ Volatility Squeeze');
+  }
+
+  // Gate 5: Boom/Crash Counter-Spike Veto
+  if (instrument) {
+    const isBoom = instrument.toUpperCase().startsWith('BOOM');
+    const isCrash = instrument.toUpperCase().startsWith('CRASH');
+    if (isBoom || isCrash) {
+      const spikeAnalysis = estimateSpikeProbability(candles, instrument);
+      if (spikeAnalysis.score > 70) {
+        if (isBoom && setup.type === 'SELL') {
+          isVetoed = true;
+          rejectionReasons.push('❌ Counter-Spike Exposure');
+        } else if (isCrash && setup.type === 'BUY') {
+          isVetoed = true;
+          rejectionReasons.push('❌ Counter-Spike Exposure');
+        }
       }
     }
   }
@@ -319,8 +362,14 @@ export function calculateConfluenceIQ(
   // ───────────────────────────────────────────────────────────────────────────
   // Score Summation & Grade Assigning
   // ───────────────────────────────────────────────────────────────────────────
-  let score = Math.max(0, Math.min(100, trendScore + bosScore + chochScore + liqScore + obScore + fvgScore + volScore + momScore));
-  let isRejected = score < 60;
+  let score = Math.max(0, Math.min(100, trendScore + shiftScore + liqScore + obScore + fvgScore + continuationScore));
+  
+  // Apply absolute veto override
+  if (isVetoed) {
+    score = 0;
+  }
+
+  let isRejected = score < 60 || isVetoed;
   let grade: ConfluenceIQResult['grade'] = 'REJECTED';
 
   if (score >= 90) grade = 'A+';
@@ -328,7 +377,7 @@ export function calculateConfluenceIQ(
   else if (score >= 70) grade = 'B';
   else if (score >= 60) grade = 'C';
 
-  if (isRejected) {
+  if (score < 60) {
     rejectionReasons.push('❌ Weak Confluence');
   }
 
@@ -353,13 +402,11 @@ export function calculateConfluenceIQ(
 
   const factors: ConfluenceFactor[] = [
     { name: 'Trend Alignment', score: trendScore, maxScore: maxTrend, details: trendDetails },
-    { name: 'Break of Structure (BOS)', score: bosScore, maxScore: maxBOS, details: bosDetails },
-    { name: 'Change of Character (CHOCH)', score: chochScore, maxScore: maxCHOCH, details: chochDetails },
+    { name: 'Structure Shift', score: shiftScore, maxScore: maxShift, details: shiftDetails },
     { name: 'Liquidity Sweeps', score: liqScore, maxScore: maxLiq, details: liqDetails },
     { name: 'Order Block Proximity', score: obScore, maxScore: maxOB, details: obDetails },
     { name: 'FVG Imbalance Proximity', score: fvgScore, maxScore: maxFVG, details: fvgDetails },
-    { name: 'Volatility State', score: volScore, maxScore: maxVol, details: volDetails },
-    { name: 'Momentum Strength', score: momScore, maxScore: maxMom, details: momDetails },
+    { name: 'Trend Continuation Bonus', score: continuationScore, maxScore: maxContinuation, details: continuationDetails },
   ];
 
   return {

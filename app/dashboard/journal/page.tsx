@@ -23,7 +23,8 @@ import {
   CheckCircle,
   XCircle,
   HelpCircle,
-  Activity
+  Activity,
+  GraduationCap
 } from 'lucide-react';
 
 /* ------------------------------------------------------------------ */
@@ -586,6 +587,12 @@ export default function JournalPage() {
             className="flex items-center gap-1.5 px-3 py-1 rounded bg-white/5 hover:bg-[#00E5FF]/10 text-white/70 hover:text-[#00E5FF] transition-all text-xs font-mono font-bold border border-white/5 hover:border-[#00E5FF]/20"
           >
             <ArrowLeft size={13} /> TERMINAL
+          </Link>
+          <Link
+            href="/dashboard/academy"
+            className="flex items-center gap-1.5 px-3 py-1 rounded bg-white/5 hover:bg-[#00E5FF]/10 text-white/70 hover:text-[#00E5FF] transition-all text-xs font-mono font-bold border border-white/5 hover:border-[#00E5FF]/20"
+          >
+            <GraduationCap size={13} /> ACADEMY
           </Link>
           <span className="text-gray-500">|</span>
           <div className="flex flex-col">

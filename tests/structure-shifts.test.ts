@@ -126,10 +126,10 @@ console.log('====================================================\n');
 
   const result = evaluateTradeSetup(mockSetup, paddedCandles);
 
-  // Verify that BOS Confluence bonus was applied
-  const expectedBOSMax = result.confluenceIQ?.factors.find(f => f.name === 'Break of Structure (BOS)')?.maxScore || 15;
-  const bosBonus = result.penalties.find(p => p.factor === 'BOS Confluence');
-  assert(!!bosBonus && bosBonus.deduction === -expectedBOSMax, `Should award -${expectedBOSMax} deduction (bonus) for BOS Confluence`);
+  // Verify that Structure Shift confluence bonus was applied
+  const expectedBOSMax = result.confluenceIQ?.factors.find(f => f.name === 'Structure Shift')?.maxScore || 20;
+  const bosBonus = result.penalties.find(p => p.factor === 'Structure Shift');
+  assert(!!bosBonus && bosBonus.deduction === -expectedBOSMax, `Should award -${expectedBOSMax} deduction (bonus) for Structure Shift`);
 
   // Verify score is clamped to 100 max
   assert(result.score <= 100, 'Final setup score must be clamped to 100 max');

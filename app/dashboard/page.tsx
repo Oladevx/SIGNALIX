@@ -40,7 +40,8 @@ import {
   Sun,
   Moon,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  GraduationCap
 } from 'lucide-react';
 
 import { playSignalChime, playAlertChime } from '@/lib/alerts/audio';
@@ -1496,8 +1497,6 @@ export default function DashboardPage() {
         tier: s.tier || ((s.confluenceScore || s.confidence || 0) >= 75 ? 'ELITE' : 'STRONG') as 'ELITE' | 'STRONG' | 'FILTERED',
         grade: s.grade,
         penalties: s.penalties || [],
-        tradeReadinessScore: s.tradeReadinessScore,
-        tradeReadiness: s.tradeReadiness,
       };
     });
   }, [signals]);
@@ -1838,6 +1837,13 @@ export default function DashboardPage() {
               title="Trading Journal"
             >
               <BookOpen size={18} />
+            </Link>
+            <Link 
+              href="/dashboard/academy" 
+              className="p-2.5 rounded-lg text-gray-500 hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/5 border border-transparent transition-all"
+              title="Thorix Academy"
+            >
+              <GraduationCap size={18} />
             </Link>
           </nav>
         </div>
@@ -2449,15 +2455,6 @@ export default function DashboardPage() {
                         BIAS: {mtfConfluence.biasStrength}
                       </span>
                     </>
-                  )}
-                  {latestSignal.tradeReadiness && (
-                    <span className={`inline-flex items-center rounded px-2 py-0.5 text-[9px] font-mono font-bold border ${
-                      latestSignal.tradeReadiness === 'READY' ? 'bg-[#10b981]/15 text-[#10b981] border-[#10b981]/30 shadow-[0_0_8px_#10b98133]' :
-                      latestSignal.tradeReadiness === 'NEAR_READY' ? 'bg-amber-500/15 text-amber-500 border-amber-500/30' :
-                      'bg-gray-500/15 text-gray-400 border-gray-500/30'
-                    }`}>
-                      READINESS: {latestSignal.tradeReadinessScore}% ({latestSignal.tradeReadiness})
-                    </span>
                   )}
                   {latestSignal.confluenceFactors.map((factor: string, idx: number) => (
                     <span
@@ -3207,13 +3204,6 @@ export default function DashboardPage() {
                           </span>
                           <span className="bg-purple-500/10 text-purple-400 border border-purple-500/20 px-1 py-0.2 rounded">
                             Bias: {rej.biasStrength}
-                          </span>
-                          <span className={`px-1 py-0.2 rounded border ${
-                            rej.tradeReadiness === 'READY' ? 'bg-[#10b981]/15 text-[#10b981] border-[#10b981]/30' :
-                            rej.tradeReadiness === 'NEAR_READY' ? 'bg-amber-500/15 text-amber-500 border-amber-500/30' :
-                            'bg-gray-500/15 text-gray-400 border-gray-500/30'
-                          }`}>
-                            Readiness: {rej.tradeReadinessScore}% ({rej.tradeReadiness})
                           </span>
                         </div>
                       )}

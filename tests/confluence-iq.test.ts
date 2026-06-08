@@ -151,7 +151,7 @@ console.log('====================================================\n');
   }, {} as Record<string, number>);
 
   assert(factors['Trend Alignment'] > 0, 'Trend Alignment score should be > 0');
-  assert(factors['Break of Structure (BOS)'] > 0, 'BOS score should be > 0');
+  assert(factors['Structure Shift'] > 0, 'Structure Shift score should be > 0');
   assert(factors['Liquidity Sweeps'] > 0, 'Liquidity Sweeps score should be > 0');
   assert(factors['Order Block Proximity'] > 0, 'Order Block Proximity score should be > 0');
 })();

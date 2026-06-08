@@ -28,8 +28,6 @@ export interface Signal {
   grade?: 'A+' | 'A' | 'B' | 'C' | 'REJECTED';
   rejectionReasons?: string[];
   penalties?: { factor: string; deduction: number; details: string }[];
-  tradeReadinessScore?: number;
-  tradeReadiness?: 'NOT_READY' | 'DEVELOPING' | 'NEAR_READY' | 'READY';
 }
 
 /** Signature every strategy module must satisfy. */

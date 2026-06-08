@@ -1,7 +1,6 @@
 import { Candle, Signal } from '../strategies/types';
 import { calculateConfluenceIQ, ConfluenceIQResult } from './confluence-iq';
 import { findSwings, calculateMarketStructure, MarketStructure } from './indicators';
-import { calculateTradeReadiness, TradeReadiness } from './readiness';
 import { MultiTimeframeAnalysis } from './multi-timeframe';
 
 export interface RejectionResult {
@@ -23,9 +22,7 @@ export interface RejectionResult {
   timestamp: number;
   confluenceIQ?: ConfluenceIQResult;
 
-  // Extended properties for Thorix Confluence IQ
-  tradeReadinessScore?: number;
-  tradeReadiness?: TradeReadiness;
+  // Overall MTF Confluence properties
   bullishMTFScore?: number;
   bearishMTFScore?: number;
   dominantMTFBias?: 'Bullish' | 'Bearish' | 'Neutral';
@@ -48,15 +45,13 @@ export interface RejectionResult {
 export function evaluateTradeSetup(
   setup: Signal,
   candles: Candle[],
-  mtfConfluence?: MultiTimeframeAnalysis
+  mtfConfluence?: MultiTimeframeAnalysis,
+  instrument?: string
 ): RejectionResult {
-  const iqResult = calculateConfluenceIQ(setup, candles, mtfConfluence);
+  const iqResult = calculateConfluenceIQ(setup, candles, mtfConfluence, instrument);
 
   const swings = findSwings(candles);
   const marketStructure = calculateMarketStructure(candles, swings);
-  
-  // Calculate trade readiness
-  const readiness = calculateTradeReadiness(setup, candles);
 
   // Map Confluence IQ factors to the compatible penalties format
   const penalties: RejectionResult['penalties'] = [];
@@ -116,10 +111,7 @@ export function evaluateTradeSetup(
     marketStructure,
     timestamp: setup.timestamp,
     confluenceIQ: iqResult,
-    
-    // Trade Readiness
-    tradeReadinessScore: readiness.score,
-    tradeReadiness: readiness.state,
+
 
     // Overall MTF Confluence properties
     ...(mtfConfluence ? {

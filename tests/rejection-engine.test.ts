@@ -143,8 +143,8 @@ console.log('====================================================\n');
   const result = evaluateTradeSetup(mockSetup, candles);
   // Buying at premium zone is a contradiction, should yield penalty and rejection reason
   assert(
-    result.rejectionReasons.includes('❌ Contradicting Timeframes'),
-    'Buying in Premium zone must report "❌ Contradicting Timeframes"'
+    result.rejectionReasons.includes('❌ Premium/Discount Mismatch'),
+    'Buying in Premium zone must report "❌ Premium/Discount Mismatch"'
   );
 })();
 
@@ -193,8 +193,8 @@ console.log('====================================================\n');
 
   const result = evaluateTradeSetup(mockSetup, candles);
   assert(
-    result.rejectionReasons.includes('❌ No BOS'),
-    'Neutral trend structure must report "❌ No BOS"'
+    result.rejectionReasons.includes('❌ No BOS/CHOCH Shift'),
+    'Neutral trend structure must report "❌ No BOS/CHOCH Shift"'
   );
 })();
 

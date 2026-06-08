@@ -61,6 +61,22 @@ export async function executeSignalEngine(
       keptRawSignals.push(sig);
     }
   }
+
+  // Veto conflicting BUY/SELL signals within 5 candles of each other (mutual exclusivity filter)
+  const conflictIndices = new Set<number>();
+  for (let i = 0; i < keptRawSignals.length; i++) {
+    for (let j = i + 1; j < keptRawSignals.length; j++) {
+      const sigA = keptRawSignals[i];
+      const sigB = keptRawSignals[j];
+      if (Math.abs(sigA.candleIndex - sigB.candleIndex) <= 5 && sigA.type !== sigB.type) {
+        conflictIndices.add(i);
+        conflictIndices.add(j);
+      }
+    }
+  }
+
+  const purifiedRawSignals = keptRawSignals.filter((_, idx) => !conflictIndices.has(idx));
+
   // 3. Process through the Rejection Engine
   const confirmedSignals: Signal[] = [];
   const rejections: RejectionResult[] = [];
@@ -69,8 +85,8 @@ export async function executeSignalEngine(
     ? calculateMultiTimeframeConfluence(multiTimeframeCandles)
     : undefined;
 
-  for (const rawSig of keptRawSignals) {
-    const evalResult = evaluateTradeSetup(rawSig, candles, mtfConfluence);
+  for (const rawSig of purifiedRawSignals) {
+    const evalResult = evaluateTradeSetup(rawSig, candles, mtfConfluence, instrument);
     
     if (evalResult.isRejected) {
       rejections.push(evalResult);
@@ -83,8 +99,6 @@ export async function executeSignalEngine(
         tier: evalResult.score >= 90 ? 'ELITE' : 'STRONG',
         grade: evalResult.grade,
         penalties: evalResult.penalties,
-        tradeReadinessScore: evalResult.tradeReadinessScore,
-        tradeReadiness: evalResult.tradeReadiness,
       };
       confirmedSignals.push(confirmed);
     }

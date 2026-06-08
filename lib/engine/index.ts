@@ -25,7 +25,4 @@ export type { SpikeProbability, SpikeFactor, SpikeAnalysis } from './spike-engin
 export { calculateMultiTimeframeConfluence } from './multi-timeframe';
 export type { TimeframeState, TimeframeDetail, MultiTimeframeAnalysis, ConflictZone } from './multi-timeframe';
 
-export { calculateTradeReadiness } from './readiness';
-export type { TradeReadiness, ReadinessAnalysis } from './readiness';
-
 

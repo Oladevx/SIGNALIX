@@ -123,7 +123,7 @@ export function supplyDemand(candles: Candle[]): Signal[] {
 
                 signals.push({
                   id: `sd-demand-${i}-${j}`,
-                  strategy: 'RSI Oversold/Overbought', // Short-code mapped to 'RSI'
+                  strategy: 'Institutional Supply & Demand', // Short-code mapped to 'RSI'
                   type: 'BUY',
                   entry,
                   tp,
@@ -188,7 +188,7 @@ export function supplyDemand(candles: Candle[]): Signal[] {
 
                 signals.push({
                   id: `sd-supply-${i}-${j}`,
-                  strategy: 'RSI Oversold/Overbought',
+                  strategy: 'Institutional Supply & Demand',
                   type: 'SELL',
                   entry,
                   tp,
@@ -207,6 +207,6 @@ export function supplyDemand(candles: Candle[]): Signal[] {
   }
 
   // Final normalization of strategy names
-  signals.forEach(s => s.strategy = 'RSI Oversold/Overbought');
+  signals.forEach(s => s.strategy = 'Institutional Supply & Demand');
   return signals;
 }
