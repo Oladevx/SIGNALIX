@@ -78,8 +78,8 @@ export async function POST(request: NextRequest) {
 
     // 4. Construct Anthropic payload
     const systemPrompt = 
-      "You are an elite professional forex and synthetic indices trader.\n" +
-      "You specialize in ICT concepts, supply & demand, price action.\n" +
+      "You are an elite institutional market analyst.\n" +
+      "Analyze structural and liquidity patterns. You MUST NEVER output explicit BUY or SELL trade recommendations.\n" +
       "Respond ONLY in JSON — no markdown, no explanation.";
 
     const userContent = 
@@ -88,21 +88,21 @@ export async function POST(request: NextRequest) {
       `${JSON.stringify(recentCandles)}\n\n` +
       `Generate a JSON structure following these exact keys and type definitions:\n` +
       `{\n` +
-      `  "marketBias": "BULLISH" | "BEARISH" | "RANGING",\n` +
-      `  "biasReason": "string (exactly 1 sentence summarizing structural trend)",\n` +
+      `  "marketCondition": "string (exactly 1 sentence overall condition summary)",\n` +
+      `  "structureAnalysis": "string (exactly 1-2 sentences detailing market structure BOS/CHOCH details)",\n` +
+      `  "liquidityAnalysis": "string (exactly 1-2 sentences detailing liquidity sweeps and FVG status)",\n` +
+      `  "volatilityAnalysis": "string (exactly 1-2 sentences detailing volatility state, e.g. squeeze or expansion)",\n` +
+      `  "confluenceAnalysis": "string (exactly 1-2 sentences detailing indicators and timeframes confluence)",\n` +
+      `  "riskAssessment": {\n` +
+      `     "currentMarket": "Bullish" | "Bearish" | "Ranging",\n` +
+      `     "confluence": number (value 0 to 100 representing strength),\n` +
+      `     "grade": "A+" | "A" | "B" | "C" | "D" | "REJECTED",\n` +
+      `     "risk": "Low" | "Medium" | "High" | "Extreme",\n` +
+      `     "reasons": string[] (array of factors/reasons, each prefixed with ✓ for positive or ✗ for negative risk factors)\n` +
+      `  },\n` +
       `  "keyLevels": [\n` +
       `     { "price": number, "type": "support" | "resistance" | "pivot", "strength": 1 | 2 | 3 }\n` +
-      `  ],\n` +
-      `  "bestSetup": {\n` +
-      `     "strategy": "ICT Order Blocks" | "Supply & Demand" | "VWAP Reversion" | "Break of Structure",\n` +
-      `     "type": "BUY" | "SELL",\n` +
-      `     "entry": number,\n` +
-      `     "tp": number,\n` +
-      `     "sl": number,\n` +
-      `     "confluenceFactors": string[],\n` +
-      `     "confidence": number (between 50 and 99)\n` +
-      `  },\n` +
-      `  "avoid": "string (exactly 1 sentence outlining what NOT to do right now)"\n` +
+      `  ]\n` +
       `}`;
 
     // 5. Send POST to Anthropic Messages endpoint

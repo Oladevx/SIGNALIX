@@ -2751,94 +2751,109 @@ export default function DashboardPage() {
                   )}
 
                   {aiAnalysis && !aiLoading && (
-                    <div className="space-y-3 text-[10px]">
-                      <div className="flex items-center justify-between border-b border-[#0a1a24] pb-2">
-                        <span className="text-gray-500 uppercase tracking-wider text-[9px]">Bias</span>
-                        <div className="flex items-center gap-1.5 font-bold font-mono text-[11px]">
-                          <span
-                            style={{
-                              color:
-                                aiAnalysis.marketBias === 'BULLISH'
-                                  ? '#00c87a'
-                                  : aiAnalysis.marketBias === 'BEARISH'
-                                  ? '#ff3d5a'
-                                  : '#f59e0b',
-                            }}
-                          >
-                            {aiAnalysis.marketBias === 'BULLISH' ? '▲ BULLISH' : aiAnalysis.marketBias === 'BEARISH' ? '▼ BEARISH' : '↔ RANGING'}
-                          </span>
+                    <div className="space-y-3.5 text-[10px]">
+                      {/* Market Condition */}
+                      {aiAnalysis.marketCondition && (
+                        <div className="space-y-1">
+                          <span className="text-gray-500 uppercase tracking-wider text-[8px] font-mono">Market Condition</span>
+                          <p className="text-gray-300 leading-relaxed bg-white/5 border border-white/5 rounded p-2 text-[9.5px]">
+                            {aiAnalysis.marketCondition}
+                          </p>
                         </div>
+                      )}
+
+                      {/* Analysis Details Grid */}
+                      <div className="space-y-2">
+                        {aiAnalysis.structureAnalysis && (
+                          <div className="flex flex-col gap-0.5 border-l border-[#00E5FF]/20 pl-2">
+                            <span className="text-[#00E5FF] font-bold text-[8.5px] uppercase tracking-wider font-mono">Structure Analysis</span>
+                            <p className="text-gray-400 text-[9px] leading-relaxed">{aiAnalysis.structureAnalysis}</p>
+                          </div>
+                        )}
+
+                        {aiAnalysis.liquidityAnalysis && (
+                          <div className="flex flex-col gap-0.5 border-l border-purple-500/20 pl-2">
+                            <span className="text-purple-400 font-bold text-[8.5px] uppercase tracking-wider font-mono">Liquidity Analysis</span>
+                            <p className="text-gray-400 text-[9px] leading-relaxed">{aiAnalysis.liquidityAnalysis}</p>
+                          </div>
+                        )}
+
+                        {aiAnalysis.volatilityAnalysis && (
+                          <div className="flex flex-col gap-0.5 border-l border-amber-500/20 pl-2">
+                            <span className="text-amber-400 font-bold text-[8.5px] uppercase tracking-wider font-mono">Volatility Analysis</span>
+                            <p className="text-gray-400 text-[9px] leading-relaxed">{aiAnalysis.volatilityAnalysis}</p>
+                          </div>
+                        )}
+
+                        {aiAnalysis.confluenceAnalysis && (
+                          <div className="flex flex-col gap-0.5 border-l border-emerald-500/20 pl-2">
+                            <span className="text-emerald-400 font-bold text-[8.5px] uppercase tracking-wider font-mono">Confluence Analysis</span>
+                            <p className="text-gray-400 text-[9px] leading-relaxed">{aiAnalysis.confluenceAnalysis}</p>
+                          </div>
+                        )}
                       </div>
 
-                      {aiAnalysis.biasReason && (
-                        <p className="text-gray-400 leading-relaxed italic bg-white/5 border border-white/5 rounded p-1.5 text-[9.5px]">
-                          "{aiAnalysis.biasReason}"
-                        </p>
-                      )}
-
-                      {aiAnalysis.avoid && (
-                        <div className="rounded border border-amber-500/20 bg-amber-500/5 p-2 text-amber-400 flex flex-col gap-1">
-                          <div className="flex items-center gap-1 font-bold text-[9px] tracking-wider text-amber-500">
-                            <span>⚠️ AVOID ADVISORY</span>
-                          </div>
-                          <p className="leading-relaxed text-amber-200/90 text-[9.5px]">{aiAnalysis.avoid}</p>
-                        </div>
-                      )}
-
-                      {aiAnalysis.bestSetup && (
-                        <div className="rounded border border-[#00E5FF]/20 bg-[#00E5FF]/5 p-2 flex flex-col gap-1.5">
-                          <div className="flex items-center justify-between border-b border-[#00E5FF]/10 pb-1">
-                            <span className="font-bold text-[#00E5FF] uppercase tracking-wider text-[9px]">
-                              🎯 {aiAnalysis.bestSetup.strategy}
+                      {/* Risk Assessment HUD */}
+                      {aiAnalysis.riskAssessment && (
+                        <div className="rounded-lg border border-white/10 bg-black/40 backdrop-blur-md p-3 space-y-2.5 shadow-lg">
+                          <div className="flex items-center justify-between border-b border-white/5 pb-2">
+                            <span className="font-bold text-white uppercase tracking-wider text-[9px] font-mono">
+                              🛡️ Risk Assessment
                             </span>
-                            <span className="text-[8.5px] font-mono text-[#00ff96] bg-[#00ff96]/10 px-1 rounded">
-                              {aiAnalysis.bestSetup.confidence}%
+                            <span className={`text-[8.5px] font-bold font-mono px-2 py-0.5 rounded shadow-sm ${
+                              aiAnalysis.riskAssessment.risk === 'Low' ? 'bg-[#00c87a]/15 text-[#00c87a]' :
+                              aiAnalysis.riskAssessment.risk === 'Medium' ? 'bg-[#f59e0b]/15 text-[#f59e0b]' :
+                              'bg-[#ff3d5a]/15 text-[#ff3d5a]'
+                            }`}>
+                              {aiAnalysis.riskAssessment.risk} Risk
                             </span>
                           </div>
-                          <div className="grid grid-cols-2 gap-1 text-[9px]">
-                            <div>
-                              <span className="text-gray-500">Action:</span>{' '}
-                              <span
-                                className={
-                                  aiAnalysis.bestSetup.type === 'BUY'
-                                    ? 'text-[#00c87a] font-bold'
-                                    : 'text-[#ff3d5a] font-bold'
-                                }
-                              >
-                                {aiAnalysis.bestSetup.type}
+
+                          <div className="grid grid-cols-3 gap-2 text-center text-[9px]">
+                            <div className="bg-white/5 p-1.5 rounded border border-white/5">
+                              <span className="text-gray-500 block text-[7.5px] uppercase font-mono mb-0.5">Market</span>
+                              <span className={`font-bold font-mono ${
+                                aiAnalysis.riskAssessment.currentMarket === 'Bullish' ? 'text-[#00c87a]' :
+                                aiAnalysis.riskAssessment.currentMarket === 'Bearish' ? 'text-[#ff3d5a]' :
+                                'text-[#f59e0b]'
+                              }`}>
+                                {aiAnalysis.riskAssessment.currentMarket}
                               </span>
                             </div>
-                            <div>
-                              <span className="text-gray-500">Entry:</span>{' '}
-                              <span className="font-mono text-white">
-                                {aiAnalysis.bestSetup.entry.toFixed(pricePrecision)}
+                            <div className="bg-white/5 p-1.5 rounded border border-white/5">
+                              <span className="text-gray-500 block text-[7.5px] uppercase font-mono mb-0.5">Confluence</span>
+                              <span className="font-bold text-[#00E5FF] font-mono">
+                                {aiAnalysis.riskAssessment.confluence}%
                               </span>
                             </div>
-                            <div>
-                              <span className="text-gray-500">T/P:</span>{' '}
-                              <span className="font-mono text-[#00ff96]">
-                                {aiAnalysis.bestSetup.tp.toFixed(pricePrecision)}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-gray-500">S/L:</span>{' '}
-                              <span className="font-mono text-[#ff3d5a]">
-                                {aiAnalysis.bestSetup.sl.toFixed(pricePrecision)}
+                            <div className="bg-white/5 p-1.5 rounded border border-white/5">
+                              <span className="text-gray-500 block text-[7.5px] uppercase font-mono mb-0.5">Grade</span>
+                              <span className="font-bold text-[#00ff96] font-mono bg-[#00ff96]/10 px-1 rounded">
+                                {aiAnalysis.riskAssessment.grade}
                               </span>
                             </div>
                           </div>
-                          {aiAnalysis.bestSetup.confluenceFactors &&
-                            aiAnalysis.bestSetup.confluenceFactors.length > 0 && (
-                              <div className="pt-1 border-t border-[#0a1a24] mt-0.5">
-                                <div className="flex flex-wrap gap-1">
-                                  {aiAnalysis.bestSetup.confluenceFactors.map((f: string, i: number) => (
-                                    <span key={i} className="bg-white/5 border border-white/5 rounded px-1 py-0.5 text-[8px] text-white/60">
-                                      {f}
-                                    </span>
-                                  ))}
-                                </div>
+
+                          {aiAnalysis.riskAssessment.reasons && aiAnalysis.riskAssessment.reasons.length > 0 && (
+                            <div className="pt-2 border-t border-white/5">
+                              <div className="flex flex-col gap-1.5">
+                                {aiAnalysis.riskAssessment.reasons.map((reason: string, i: number) => {
+                                  const isCheck = reason.startsWith('✓') || reason.startsWith('Check') || !reason.startsWith('✗');
+                                  const cleanText = reason.replace(/^[✓✗]\s*/, '');
+                                  return (
+                                    <div key={i} className="flex items-start gap-1.5 text-[9px] leading-relaxed">
+                                      <span className={isCheck ? 'text-[#00c87a] font-bold' : 'text-[#ff3d5a] font-bold'}>
+                                        {isCheck ? '✓' : '✗'}
+                                      </span>
+                                      <span className="text-gray-300">
+                                        {cleanText}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
                               </div>
-                            )}
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -2846,7 +2861,7 @@ export default function DashboardPage() {
                         <button
                           onClick={runAiAnalysis}
                           disabled={cooldownRemaining > 0}
-                          className="w-full py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-white font-mono text-[9px] tracking-wider transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                          className="w-full py-1.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-white font-mono text-[9px] tracking-wider transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-md"
                         >
                           {cooldownRemaining > 0 ? `ANALYSIS COOLDOWN (${cooldownRemaining}S)` : '🔄 RE-RUN AI BRIEFING'}
                         </button>
