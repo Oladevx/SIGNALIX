@@ -3,6 +3,35 @@
 // Run with: node server.js
 // ─────────────────────────────────────────────────────────────────────────────
 
+require('tsx');
+
+// Load .env.local manually for the custom server BEFORE requiring coordinator
+const fs = require('fs');
+let envAppId = '1089';
+try {
+  if (fs.existsSync('.env.local')) {
+    const envContent = fs.readFileSync('.env.local', 'utf-8');
+    const lines = envContent.split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const firstEq = trimmed.indexOf('=');
+      if (firstEq > 0) {
+        const key = trimmed.substring(0, firstEq).trim();
+        const val = trimmed.substring(firstEq + 1).trim().replace(/^['"]|['"]$/g, '');
+        process.env[key] = val;
+      }
+    }
+  }
+  if (process.env.DERIV_APP_ID) {
+    envAppId = process.env.DERIV_APP_ID;
+  }
+} catch (err) {
+  console.warn('Failed to load .env.local manually:', err.message);
+}
+
+const { initBackgroundCoordinator } = require('./lib/deriv/background-coordinator');
+
 const http = require('http');
 const { parse } = require('url');
 const next = require('next');
@@ -11,17 +40,6 @@ const WebSocket = require('ws');
 const dev = process.env.NODE_ENV !== 'production';
 const hostname = 'localhost';
 const port = parseInt(process.env.PORT || '3000', 10);
-
-// Load .env.local manually for the custom server
-const fs = require('fs');
-let envAppId = '1089';
-try {
-  const envContent = fs.readFileSync('.env.local', 'utf-8');
-  const match = envContent.match(/DERIV_APP_ID=([a-zA-Z0-9_-]+)/);
-  if (match) {
-    envAppId = match[1];
-  }
-} catch (err) {}
 
 // Alphanumeric App IDs cannot be used for direct public WebSocket connections on Deriv.
 // Fallback to numeric '1089' for the public read-only proxy connection.
@@ -110,5 +128,7 @@ app.prepare().then(() => {
       `\n  ⚡ Signalix server ready on http://${hostname}:${port}\n` +
       `  📡 Deriv WebSocket proxy active at ws://${hostname}:${port}/api/deriv-proxy\n`
     );
+    // Start server-side background coordinator daemon
+    initBackgroundCoordinator();
   });
 });

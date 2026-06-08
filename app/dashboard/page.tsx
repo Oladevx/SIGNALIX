@@ -2015,9 +2015,9 @@ export default function DashboardPage() {
 
         {/* ----- RIGHT: TABBED UTILITY PANEL ----- */}
         <aside 
-          className={`shrink-0 flex flex-col bg-[var(--bg-secondary)] hud-sidebar transition-all duration-300 ease-in-out z-40 absolute md:relative right-12 md:right-0 top-0 bottom-0 h-full max-w-[calc(100vw-104px)] ${
+          className={`shrink-0 flex flex-col bg-[var(--bg-secondary)] hud-sidebar transition-all duration-300 ease-in-out z-40 absolute md:relative right-12 md:right-0 top-0 bottom-0 h-full max-w-[calc(100vw-48px)] md:max-w-none ${
             showRightSidebar 
-              ? 'w-[320px] min-w-[280px] border-l border-[var(--border-color)] opacity-100' 
+              ? 'w-[calc(100vw-48px)] md:w-[320px] md:min-w-[280px] border-l border-[var(--border-color)] opacity-100' 
               : 'w-0 min-w-0 border-l-0 opacity-0 pointer-events-none'
           }`}
         >
