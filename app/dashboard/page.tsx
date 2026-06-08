@@ -260,6 +260,8 @@ export default function DashboardPage() {
   const demoIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const lastMtfFetchTimeRef = useRef<number>(0);
   const mtfCandlesCacheRef = useRef<Record<string, any[]> | undefined>(undefined);
+  const lastMessageTimeRef = useRef<number>(Date.now());
+  const tokenRef = useRef<string>('');
   const [activeTab, setActiveTab] = useState<'positions' | 'history' | 'stats' | 'terminal' | 'backtest'>('positions');
   const [backtestLoading, setBacktestLoading] = useState(false);
   const [backtestResults, setBacktestResults] = useState<any | null>(null);
@@ -328,6 +330,11 @@ export default function DashboardPage() {
   const [showTokenModal, setShowTokenModal] = useState(false);
   const [tokenLoading, setTokenLoading] = useState(false);
   const [token, setToken] = useState('');
+
+  // Sync token ref to avoid stale closures in event listeners
+  useEffect(() => {
+    tokenRef.current = token;
+  }, [token]);
 
   // Open Positions State
   const [openPositions, setOpenPositions] = useState<any[]>([]);
@@ -1111,12 +1118,14 @@ export default function DashboardPage() {
           setBalance(bal.balance);
         };
         client.onTick = (tick) => {
+          lastMessageTimeRef.current = Date.now();
           if (tick.symbol === activeInstrumentRef.current) {
             useTradingStore.getState().setCurrentTick(tick.quote);
           }
           checkPriceAlerts(tick.symbol, tick.quote);
         };
         client.onCandle = (candle) => {
+          lastMessageTimeRef.current = Date.now();
           const storeCandles = useTradingStore.getState().candles;
           if (storeCandles.length > 0) {
             const lastCandle = storeCandles[storeCandles.length - 1];
@@ -1193,6 +1202,48 @@ export default function DashboardPage() {
     }
   }, [isConnected]);
 
+  /* ---------- Reactivate connection on visibility / focus change (light speed recovery) ---------- */
+  useEffect(() => {
+    const handleReactivation = async () => {
+      if (document.visibilityState === 'visible') {
+        const client = getDerivClient();
+        const now = Date.now();
+        const timeSinceLastMessage = now - lastMessageTimeRef.current;
+        
+        // If client is connected to Deriv, but hasn't received ticks for >12s, it's a zombie socket
+        const isZombie = client.isConnected && timeSinceLastMessage > 12000;
+        
+        if (!client.isConnected || isZombie) {
+          if (tokenRef.current) {
+            console.log('[Visibility Reactivation] Reconnecting Deriv client (zombie/offline)...');
+            try {
+              if (isZombie) {
+                client.disconnect();
+              }
+              await client.connect(tokenRef.current);
+              await client.getBalance();
+              await loadHistoricalAndSubscribe(activeInstrumentRef.current, activeTimeframeRef.current);
+              fetchPositions();
+            } catch (err) {
+              console.error('[Visibility Reactivation Error]', err);
+            }
+          } else {
+            // Simulator Mode Reactivation: Refresh simulator ticks
+            console.log('[Visibility Reactivation] Refreshing demo simulator ticks...');
+            startDemoSimulator(activeInstrumentRef.current, activeTimeframeRef.current);
+          }
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleReactivation);
+    window.addEventListener('focus', handleReactivation);
+    return () => {
+      document.removeEventListener('visibilitychange', handleReactivation);
+      window.removeEventListener('focus', handleReactivation);
+    };
+  }, [loadHistoricalAndSubscribe, startDemoSimulator, fetchPositions]);
+
   /* ---------- Periodic open positions polling ---------- */
   useEffect(() => {
     const client = getDerivClient();
@@ -1234,12 +1285,14 @@ export default function DashboardPage() {
         setBalance(bal.balance);
       };
       client.onTick = (tick) => {
+        lastMessageTimeRef.current = Date.now();
         if (tick.symbol === activeInstrumentRef.current) {
           useTradingStore.getState().setCurrentTick(tick.quote);
         }
         checkPriceAlerts(tick.symbol, tick.quote);
       };
       client.onCandle = (candle) => {
+        lastMessageTimeRef.current = Date.now();
         const storeCandles = useTradingStore.getState().candles;
         if (storeCandles.length > 0) {
           const lastCandle = storeCandles[storeCandles.length - 1];
