@@ -254,8 +254,6 @@ export default function DashboardPage() {
 
   const [isConnectingOverlay, setIsConnectingOverlay] = useState(true);
   const [draggedPrices, setDraggedPrices] = useState<{ entry: number; tp: number; sl: number } | null>(null);
-  const [manualPlannerActive, setManualPlannerActive] = useState(false);
-  const [manualPrices, setManualPrices] = useState<{ entry: number; tp: number; sl: number } | null>(null);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const scanTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const demoIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -1514,40 +1512,9 @@ export default function DashboardPage() {
   /* ---------- Live Price Calculation ---------- */
   const livePrice = currentTick !== null ? currentTick : (candles[candles.length - 1]?.close || 1.08432);
 
-  /* ---------- Manual Planner dummy signal ---------- */
-  const manualSignal = useMemo(() => {
-    if (!manualPlannerActive) return null;
-    const isBuy = modalDirection === 'BUY';
-    const entry = manualPrices?.entry || livePrice;
-    const sl = manualPrices?.sl || (isBuy ? entry * 0.99 : entry * 1.01);
-    const tp = manualPrices?.tp || (isBuy ? entry * 1.02 : entry * 0.98);
-
-    return {
-      id: 'MANUAL_PLANNER',
-      strategy: 'MANUAL',
-      strategyName: 'Manual Planner',
-      type: (isBuy ? 'BUY' : 'SELL') as 'BUY' | 'SELL',
-      instrument: activeInstrument,
-      entryPrice: entry,
-      takeProfit: tp,
-      stopLoss: sl,
-      rrRatio: Math.abs(tp - entry) / Math.abs(entry - sl),
-      confluenceScore: 100,
-      timeframe: activeTimeframe,
-      status: 'PENDING' as const,
-      createdAt: Date.now(),
-      confluenceFactors: ['Manual levels set'],
-      tier: 'ELITE' as const,
-      grade: 'A+' as const,
-    };
-  }, [manualPlannerActive, livePrice, modalDirection, manualPrices, activeInstrument, activeTimeframe]);
-
-  /* ---------- Find Active Planner Signal ---------- */
-  const activePlannerSignal = manualPlannerActive ? manualSignal : latestSignal;
-
   /* ---------- Map chart signals ---------- */
   const chartSignals = useMemo(() => {
-    const baseSignals = overlaySignals
+    return overlaySignals
       .filter((s) => s.instrument === activeInstrument && s.confluenceScore >= confidenceThreshold)
       .map((s) => {
         const isLatest = latestSignal && s.id === latestSignal.id;
@@ -1560,39 +1527,11 @@ export default function DashboardPage() {
           strategy: s.strategyName || 'UNKNOWN',
         };
       });
+  }, [overlaySignals, activeInstrument, confidenceThreshold, latestSignal, draggedPrices]);
 
-    if (manualPlannerActive && manualSignal) {
-      const entry = draggedPrices ? draggedPrices.entry : manualSignal.entryPrice;
-      const tp = draggedPrices ? draggedPrices.tp : manualSignal.takeProfit;
-      const sl = draggedPrices ? draggedPrices.sl : manualSignal.stopLoss;
-      baseSignals.push({
-        type: manualSignal.type,
-        entry,
-        tp,
-        sl,
-        time: Math.floor(manualSignal.createdAt / 1000),
-        strategy: manualSignal.strategyName,
-      });
-    }
-
-    return baseSignals;
-  }, [overlaySignals, activeInstrument, confidenceThreshold, latestSignal, draggedPrices, manualPlannerActive, manualSignal]);
-
-  // Reset dragged prices when latestSignal changes or when manual planner toggles
+  // Reset dragged prices when latestSignal changes
   useEffect(() => {
-    if (manualPlannerActive) {
-      if (manualPrices) {
-        setDraggedPrices(manualPrices);
-      } else {
-        const isBuy = modalDirection === 'BUY';
-        const entry = livePrice;
-        const sl = isBuy ? entry * 0.99 : entry * 1.01;
-        const tp = isBuy ? entry * 1.02 : entry * 0.98;
-        const initialManual = { entry, tp, sl };
-        setManualPrices(initialManual);
-        setDraggedPrices(initialManual);
-      }
-    } else if (latestSignal) {
+    if (latestSignal) {
       setDraggedPrices({
         entry: latestSignal.entryPrice,
         tp: latestSignal.takeProfit,
@@ -1601,52 +1540,11 @@ export default function DashboardPage() {
     } else {
       setDraggedPrices(null);
     }
-  }, [latestSignal?.id, latestSignal?.entryPrice, latestSignal?.takeProfit, latestSignal?.stopLoss, manualPlannerActive, livePrice, modalDirection]);
-
-  /* ---------- Risk and Stake Calculations ---------- */
-  const riskMetrics = useMemo(() => {
-    if (!activePlannerSignal || !draggedPrices) return null;
-    const isBuy = activePlannerSignal.type === 'BUY';
-    const entry = draggedPrices.entry;
-    const tp = draggedPrices.tp;
-    const sl = draggedPrices.sl;
-
-    const slDist = Math.abs(entry - sl);
-    const tpDist = Math.abs(tp - entry);
-
-    // Reward to Risk Ratio
-    const rr = slDist > 0 ? (tpDist / slDist) : 0;
-
-    // Account Balance Risk calculation (2%)
-    const userBalance = balance !== null ? balance : 10000;
-    const maxRiskDollars = userBalance * 0.02;
-
-    // stake size recommendation
-    let recommendedStake = 10;
-    if (slDist > 0) {
-      recommendedStake = maxRiskDollars * (entry / slDist);
-      // Cap at 10% of balance or min $1
-      recommendedStake = Math.max(1, Math.min(recommendedStake, userBalance * 0.1));
-    }
-
-    return {
-      entry,
-      tp,
-      sl,
-      slDist,
-      tpDist,
-      rr,
-      maxRiskDollars,
-      recommendedStake,
-    };
-  }, [activePlannerSignal, draggedPrices, balance]);
+  }, [latestSignal?.id, latestSignal?.entryPrice, latestSignal?.takeProfit, latestSignal?.stopLoss]);
 
   const handleRiskLevelsChange = useCallback((entry: number, tp: number, sl: number) => {
     setDraggedPrices({ entry, tp, sl });
-    if (manualPlannerActive) {
-      setManualPrices({ entry, tp, sl });
-    }
-  }, [manualPlannerActive]);
+  }, []);
   const firstPrice = candles[0]?.open || livePrice;
   const changePct = ((livePrice - firstPrice) / firstPrice) * 100;
   const isChangePositive = changePct >= 0;
@@ -1691,62 +1589,7 @@ export default function DashboardPage() {
     setShowConfirmModal(true);
   };
 
-  const handleExecutePlannedTrade = () => {
-    if (!activePlannerSignal || !draggedPrices) return;
-    const isBuy = activePlannerSignal.type === 'BUY';
-    const recommended = riskMetrics?.recommendedStake || 10;
-    
-    setExecutionResult(null);
-    setModalDirection(isBuy ? 'BUY' : 'SELL');
-    setModalPreFilled(true);
-    setModalStake(Math.round(recommended * 100) / 100);
-    setModalDuration('1m');
-    setShowConfirmModal(true);
-  };
 
-  const [mt5RoutingLoading, setMt5RoutingLoading] = useState(false);
-  const handleRouteToMT5Bridge = async () => {
-    if (!activePlannerSignal || !draggedPrices) return;
-    const isBuy = activePlannerSignal.type === 'BUY';
-    const volume = riskMetrics?.recommendedStake || 1.0;
-    
-    setMt5RoutingLoading(true);
-    try {
-      const response = await fetch('/api/trading/mt5-bridge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: isBuy ? 'buy' : 'sell',
-          symbol: activeInstrument,
-          volume: Math.round((volume / 100) * 100) / 100, // normalized volume representation
-          sl: draggedPrices.sl,
-          tp: draggedPrices.tp,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to route trade to MT5');
-      }
-
-      triggerToast({
-        id: Math.random().toString(36).substring(2, 9),
-        type: 'mt5_success',
-        message: data.message || `MT5 position routed successfully. Ticket: ${data.ticket}`,
-        ticket: data.ticket,
-        symbol: data.symbol,
-        volume: data.volume,
-        action: data.action,
-        sl: data.sl,
-        tp: data.tp,
-      });
-    } catch (err: any) {
-      console.error('[MT5 Bridge Route Error]', err);
-      alert(`MT5 Routing Failure: ${err.message || 'Bridge is currently unreachable.'}`);
-    } finally {
-      setMt5RoutingLoading(false);
-    }
-  };
 
   const activeInstObj = DERIV_INSTRUMENTS.find((i) => i.symbol === activeInstrument);
   const activeInstLabel = activeInstObj ? activeInstObj.label : activeInstrument;
@@ -2532,116 +2375,7 @@ export default function DashboardPage() {
           <div className="flex-1 overflow-y-auto custom-scrollbar min-h-0">
             {activeRightTab === 'hud' && (
               <div className="p-3 space-y-3.5">
-                {/* On-Chart Risk Planner HUD */}
-                <div className="bg-gradient-to-tr from-[#0a1a24] to-[#040c14] border border-[#00E5FF]/20 rounded-xl p-3 shadow-lg relative overflow-hidden">
-                  <div className="absolute top-0 right-0 w-24 h-24 bg-[#00E5FF]/5 rounded-full blur-xl pointer-events-none" />
-                  
-                  <div className="flex justify-between items-center mb-2.5">
-                    <h4 className="text-[10px] font-bold uppercase tracking-widest text-[#00E5FF] flex items-center gap-1.5 font-display">
-                      <Target size={12} className="text-[#00E5FF] animate-pulse" /> On-Chart Risk Planner
-                    </h4>
-                    <span className={`text-[8px] font-mono font-bold px-1.5 py-0.5 rounded ${
-                      activePlannerSignal ? 'bg-green-500/10 text-green-400 border border-green-500/20' : 'bg-white/5 text-gray-500'
-                    }`}>
-                      {activePlannerSignal ? 'ACTIVE' : 'AWAITING SETUP'}
-                    </span>
-                  </div>
 
-                  {activePlannerSignal && riskMetrics ? (
-                    <div className="space-y-3">
-                      {/* Metric Grid */}
-                      <div className="grid grid-cols-2 gap-2 font-mono text-[10px]">
-                        <div className="bg-white/5 p-2 rounded border border-white/5">
-                          <span className="text-gray-500 block text-[7.5px] uppercase">Plan Type</span>
-                          <span className={`font-bold flex items-center gap-1 mt-0.5 ${
-                            activePlannerSignal.type === 'BUY' ? 'text-[#00c87a]' : 'text-[#ff3d5a]'
-                          }`}>
-                            {activePlannerSignal.type === 'BUY' ? '▲ BUY' : '▼ SELL'}
-                            <span className="text-[7px] text-gray-500 font-normal">({activePlannerSignal.strategy})</span>
-                          </span>
-                        </div>
-                        <div className="bg-white/5 p-2 rounded border border-white/5">
-                          <span className="text-gray-500 block text-[7.5px] uppercase">R:R Ratio</span>
-                          <span className="text-white font-bold block mt-0.5">
-                            1:{riskMetrics.rr.toFixed(2)}
-                          </span>
-                        </div>
-                        <div className="bg-white/5 p-2 rounded border border-white/5">
-                          <span className="text-gray-500 block text-[7.5px] uppercase">Recommended Stake</span>
-                          <span className="text-[#00E5FF] font-bold block mt-0.5">
-                            ${riskMetrics.recommendedStake.toFixed(2)}
-                          </span>
-                        </div>
-                        <div className="bg-white/5 p-2 rounded border border-white/5">
-                          <span className="text-gray-500 block text-[7.5px] uppercase">Risk Cap (2%)</span>
-                          <span className="text-amber-500 font-bold block mt-0.5">
-                            ${riskMetrics.maxRiskDollars.toFixed(2)}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Draggable Price levels info */}
-                      <div className="bg-black/35 border border-white/5 rounded-lg p-2 space-y-1.5 font-mono text-[9px]">
-                        <div className="flex justify-between items-center text-gray-400">
-                          <span>Entry level:</span>
-                          <span className="text-white font-bold">{riskMetrics.entry.toFixed(pricePrecision)}</span>
-                        </div>
-                        <div className="flex justify-between items-center text-gray-400">
-                          <span>Target TP:</span>
-                          <span className="text-[#00ff96] font-bold">{riskMetrics.tp.toFixed(pricePrecision)}</span>
-                        </div>
-                        <div className="flex justify-between items-center text-gray-400">
-                          <span>Stop Loss:</span>
-                          <span className="text-[#ff3d5a] font-bold">{riskMetrics.sl.toFixed(pricePrecision)}</span>
-                        </div>
-                        <div className="border-t border-white/5 pt-1 mt-1 flex justify-between items-center text-gray-500 text-[8px]">
-                          <span>SL Distance:</span>
-                          <span className="text-gray-300">{(riskMetrics.slDist).toFixed(pricePrecision)} points</span>
-                        </div>
-                      </div>
-
-                      {/* Actions */}
-                      <div className="flex flex-col gap-2">
-                        <button
-                          onClick={handleExecutePlannedTrade}
-                          className="w-full py-2 bg-gradient-to-r from-[#00E5FF] to-purple-600 hover:opacity-90 text-white rounded-lg text-xs font-[Rajdhani,sans-serif] font-bold uppercase tracking-wider transition-all shadow-md shadow-[#00E5FF]/10 flex items-center justify-center gap-1.5"
-                        >
-                          <Play size={11} fill="currentColor" /> Execute planned trade
-                        </button>
-                        <button
-                          onClick={handleRouteToMT5Bridge}
-                          disabled={mt5RoutingLoading}
-                          className="w-full py-1.5 border border-purple-500/30 hover:border-purple-500/50 bg-purple-500/10 text-purple-300 hover:text-white rounded-lg text-[10px] font-mono uppercase tracking-wider transition-all disabled:opacity-50 flex items-center justify-center gap-1.5"
-                        >
-                          {mt5RoutingLoading ? (
-                            <span className="animate-spin inline-block w-2.5 h-2.5 border border-purple-300 border-t-transparent rounded-full" />
-                          ) : (
-                            <span>🌐 Route to MT5 Bridge</span>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="text-center py-4 text-gray-500 font-mono text-[9px] leading-relaxed">
-                      Select an active signal from the chart or click below to enable the Manual Planner to set custom levels.
-                    </div>
-                  )}
-
-                  {/* Manual Planner Toggle */}
-                  <div className="mt-2.5 border-t border-white/5 pt-2 flex justify-between items-center">
-                    <span className="text-[8.5px] font-mono text-gray-500">Manual Planning mode:</span>
-                    <button
-                      onClick={() => setManualPlannerActive(!manualPlannerActive)}
-                      className={`px-2 py-1 rounded text-[8.5px] font-bold uppercase tracking-wider transition-all border ${
-                        manualPlannerActive
-                          ? 'bg-red-500/10 border-red-500/30 text-[#ef4444]'
-                          : 'bg-[#00E5FF]/10 border-[#00E5FF]/30 text-[#00E5FF]'
-                      }`}
-                    >
-                      {manualPlannerActive ? 'Deactivate' : 'Activate'}
-                    </button>
-                  </div>
-                </div>
 
                 {/* Market Trend Bias */}
                 <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5">
@@ -4513,21 +4247,6 @@ export default function DashboardPage() {
                   </p>
                   <div className="text-[9px] text-gray-500 font-mono mt-0.5">
                     Contract ID: {toast.contractId}
-                  </div>
-                </div>
-              ) : toast.type === 'mt5_success' ? (
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-purple-400 flex items-center gap-1 font-display uppercase tracking-wider">
-                      🌐 MT5 BRIDGE ORDER
-                    </span>
-                    <span className="text-[8px] text-gray-500 font-mono">JUST NOW</span>
-                  </div>
-                  <p className="text-[10px] text-gray-300 leading-normal">
-                    {toast.message}
-                  </p>
-                  <div className="text-[9px] text-gray-500 font-mono mt-0.5">
-                    Ticket: {toast.ticket} | Vol: {toast.volume} | SL: {toast.sl} | TP: {toast.tp}
                   </div>
                 </div>
               ) : (
