@@ -56,9 +56,57 @@ app.prepare().then(() => {
     handle(req, res, parsedUrl);
   });
 
+  // Initialize Supabase client for token validation
+  const { createClient } = require('@supabase/supabase-js');
+  const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+
+  const institutionalClients = [];
+
+  function addInstitutionalClient(clientWs) {
+    console.log('[institutional-feed] New institutional client connected');
+    institutionalClients.push(clientWs);
+
+    clientWs.send(JSON.stringify({ type: 'WELCOME', message: 'Connected to Signalix Institutional Feed' }));
+
+    clientWs.on('close', () => {
+      console.log('[institutional-feed] Institutional client disconnected');
+      const index = institutionalClients.indexOf(clientWs);
+      if (index !== -1) {
+        institutionalClients.splice(index, 1);
+      }
+    });
+
+    clientWs.on('error', (err) => {
+      console.error('[institutional-feed] Institutional client error:', err.message);
+      const index = institutionalClients.indexOf(clientWs);
+      if (index !== -1) {
+        institutionalClients.splice(index, 1);
+      }
+    });
+  }
+
+  function broadcastToInstitutionalClients(data) {
+    const message = typeof data === 'string' ? data : JSON.stringify(data);
+    let count = 0;
+    for (const client of institutionalClients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(message);
+        count++;
+      }
+    }
+    if (count > 0) {
+      console.log(`[institutional-feed] Broadcasted signal updates to ${count} institutional clients`);
+    }
+  }
+
+  // Expose on global object
+  global.broadcastToInstitutionalClients = broadcastToInstitutionalClients;
+
   // ── WebSocket upgrade handling ──────────────────────────────────────
   server.on('upgrade', (req, socket, head) => {
-    const { pathname } = parse(req.url, true);
+    const { pathname, query } = parse(req.url, true);
 
     if (pathname === '/api/deriv-proxy') {
       // Create a one-off WSS to handle this upgrade
@@ -118,17 +166,49 @@ app.prepare().then(() => {
           }
         });
       });
+    } else if (pathname === '/api/trading/institutional-feed') {
+      const token = query.token;
+      if (!token) {
+        console.log('[institutional-feed] Connection rejected: No token provided');
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      supabase
+        .from('profiles')
+        .select('user_id')
+        .eq('deriv_token', token)
+        .maybeSingle()
+        .then(({ data, error }) => {
+          if (error || !data) {
+            console.log('[institutional-feed] Authentication failed for token:', token);
+            socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+
+          console.log('[institutional-feed] Client authenticated successfully, user:', data.user_id);
+          const wss = new WebSocket.Server({ noServer: true });
+          wss.handleUpgrade(req, socket, head, (clientWs) => {
+            addInstitutionalClient(clientWs);
+          });
+        })
+        .catch((err) => {
+          console.error('[institutional-feed] Auth error:', err.message);
+          socket.write('HTTP/1.1 500 Internal Server Error\r\n\r\n');
+          socket.destroy();
+        });
     }
-    // For all other upgrade paths (e.g. Next.js HMR /_next/webpack-hmr),
-    // do nothing — Next.js handles them internally via the http server.
   });
 
   server.listen(port, () => {
     console.log(
       `\n  ⚡ Signalix server ready on http://${hostname}:${port}\n` +
-      `  📡 Deriv WebSocket proxy active at ws://${hostname}:${port}/api/deriv-proxy\n`
+      `  📡 Deriv WebSocket proxy active at ws://${hostname}:${port}/api/deriv-proxy\n` +
+      `  💼 Institutional WebSocket feed active at ws://${hostname}:${port}/api/trading/institutional-feed\n`
     );
     // Start server-side background coordinator daemon
-    initBackgroundCoordinator();
+    initBackgroundCoordinator(broadcastToInstitutionalClients);
   });
 });

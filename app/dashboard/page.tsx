@@ -220,13 +220,82 @@ export default function DashboardPage() {
   } = useTradingStore();
 
   /* ---------- Local State ---------- */
+  const [portalConfig, setPortalConfig] = useState<{
+    portal_name: string;
+    logo_url: string | null;
+    primary_color: string;
+    secondary_color: string;
+    daily_drawdown_limit: number;
+    max_drawdown_limit: number;
+  }>({
+    portal_name: 'Thorix Alpha Portal',
+    logo_url: null,
+    primary_color: '#00E5FF',
+    secondary_color: '#040c14',
+    daily_drawdown_limit: 5.0,
+    max_drawdown_limit: 10.0,
+  });
+
+  // Dynamically inject custom styles for white-labeling
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const root = document.documentElement;
+      if (portalConfig.primary_color) {
+        root.style.setProperty('--color-primary', portalConfig.primary_color);
+        root.style.setProperty('--primary', portalConfig.primary_color);
+      }
+      if (portalConfig.secondary_color) {
+        root.style.setProperty('--color-secondary', portalConfig.secondary_color);
+        root.style.setProperty('--secondary', portalConfig.secondary_color);
+      }
+    }
+  }, [portalConfig]);
+
   const [isConnectingOverlay, setIsConnectingOverlay] = useState(true);
+  const [draggedPrices, setDraggedPrices] = useState<{ entry: number; tp: number; sl: number } | null>(null);
+  const [manualPlannerActive, setManualPlannerActive] = useState(false);
+  const [manualPrices, setManualPrices] = useState<{ entry: number; tp: number; sl: number } | null>(null);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const scanTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const demoIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const lastMtfFetchTimeRef = useRef<number>(0);
   const mtfCandlesCacheRef = useRef<Record<string, any[]> | undefined>(undefined);
-  const [activeTab, setActiveTab] = useState<'positions' | 'history' | 'stats' | 'terminal'>('positions');
+  const [activeTab, setActiveTab] = useState<'positions' | 'history' | 'stats' | 'terminal' | 'backtest'>('positions');
+  const [backtestLoading, setBacktestLoading] = useState(false);
+  const [backtestResults, setBacktestResults] = useState<any | null>(null);
+  const [backtestInstrument, setBacktestInstrument] = useState('R_75');
+  const [backtestTimeframe, setBacktestTimeframe] = useState('15m');
+  const [backtestStrategy, setBacktestStrategy] = useState('ALL');
+  const [backtestConfidence, setBacktestConfidence] = useState(70);
+  const [backtestCandles, setBacktestCandles] = useState(1000);
+
+  const runHistoricalBacktest = async () => {
+    setBacktestLoading(true);
+    setBacktestResults(null);
+    try {
+      const response = await fetch('/api/trading/backtest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          instrument: backtestInstrument,
+          timeframe: backtestTimeframe,
+          strategy: backtestStrategy,
+          confidenceThreshold: backtestConfidence,
+          candleCount: backtestCandles,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to complete backtest');
+      }
+      setBacktestResults(data);
+    } catch (err: any) {
+      console.error('[runHistoricalBacktest Error]', err);
+      alert(`Backtest Simulation Failed: ${err.message}`);
+    } finally {
+      setBacktestLoading(false);
+    }
+  };
   const [showRightSidebar, setShowRightSidebar] = useState<boolean>(true);
   const [showBottomPanel, setShowBottomPanel] = useState<boolean>(true);
   const [confidenceThreshold, setConfidenceThreshold] = useState<number>(70);
@@ -961,6 +1030,19 @@ export default function DashboardPage() {
       }
       setUserId(session.user.id);
 
+      // Fetch white-label portal configurations
+      try {
+        const response = await fetch('/api/prop-firm/config');
+        if (response.ok) {
+          const configData = await response.json();
+          if (configData && !configData.error) {
+            setPortalConfig(configData);
+          }
+        }
+      } catch (e) {
+        console.error('[Dashboard mount] Failed to fetch white-label config:', e);
+      }
+
       // Fetch signals from Supabase database
       const { data: signalData } = await supabase
         .from('signals')
@@ -1376,22 +1458,142 @@ export default function DashboardPage() {
     return filtered[0] || null;
   }, [overlaySignals, activeInstrument, activeStrategy, confidenceThreshold]);
 
-  /* ---------- Map chart signals ---------- */
-  const chartSignals = useMemo(() => {
-    return overlaySignals
-      .filter((s) => s.instrument === activeInstrument && s.confluenceScore >= confidenceThreshold)
-      .map((s) => ({
-        type: s.type,
-        entry: s.entryPrice,
-        tp: s.takeProfit,
-        sl: s.stopLoss,
-        time: Math.floor(s.createdAt / 1000),
-        strategy: s.strategyName || 'UNKNOWN',
-      }));
-  }, [overlaySignals, activeInstrument, confidenceThreshold]);
-
   /* ---------- Live Price Calculation ---------- */
   const livePrice = currentTick !== null ? currentTick : (candles[candles.length - 1]?.close || 1.08432);
+
+  /* ---------- Manual Planner dummy signal ---------- */
+  const manualSignal = useMemo(() => {
+    if (!manualPlannerActive) return null;
+    const isBuy = modalDirection === 'BUY';
+    const entry = manualPrices?.entry || livePrice;
+    const sl = manualPrices?.sl || (isBuy ? entry * 0.99 : entry * 1.01);
+    const tp = manualPrices?.tp || (isBuy ? entry * 1.02 : entry * 0.98);
+
+    return {
+      id: 'MANUAL_PLANNER',
+      strategy: 'MANUAL',
+      strategyName: 'Manual Planner',
+      type: (isBuy ? 'BUY' : 'SELL') as 'BUY' | 'SELL',
+      instrument: activeInstrument,
+      entryPrice: entry,
+      takeProfit: tp,
+      stopLoss: sl,
+      rrRatio: Math.abs(tp - entry) / Math.abs(entry - sl),
+      confluenceScore: 100,
+      timeframe: activeTimeframe,
+      status: 'PENDING' as const,
+      createdAt: Date.now(),
+      confluenceFactors: ['Manual levels set'],
+      tier: 'ELITE' as const,
+      grade: 'A+' as const,
+    };
+  }, [manualPlannerActive, livePrice, modalDirection, manualPrices, activeInstrument, activeTimeframe]);
+
+  /* ---------- Find Active Planner Signal ---------- */
+  const activePlannerSignal = manualPlannerActive ? manualSignal : latestSignal;
+
+  /* ---------- Map chart signals ---------- */
+  const chartSignals = useMemo(() => {
+    const baseSignals = overlaySignals
+      .filter((s) => s.instrument === activeInstrument && s.confluenceScore >= confidenceThreshold)
+      .map((s) => {
+        const isLatest = latestSignal && s.id === latestSignal.id;
+        return {
+          type: s.type,
+          entry: isLatest && draggedPrices ? draggedPrices.entry : s.entryPrice,
+          tp: isLatest && draggedPrices ? draggedPrices.tp : s.takeProfit,
+          sl: isLatest && draggedPrices ? draggedPrices.sl : s.stopLoss,
+          time: Math.floor(s.createdAt / 1000),
+          strategy: s.strategyName || 'UNKNOWN',
+        };
+      });
+
+    if (manualPlannerActive && manualSignal) {
+      const entry = draggedPrices ? draggedPrices.entry : manualSignal.entryPrice;
+      const tp = draggedPrices ? draggedPrices.tp : manualSignal.takeProfit;
+      const sl = draggedPrices ? draggedPrices.sl : manualSignal.stopLoss;
+      baseSignals.push({
+        type: manualSignal.type,
+        entry,
+        tp,
+        sl,
+        time: Math.floor(manualSignal.createdAt / 1000),
+        strategy: manualSignal.strategyName,
+      });
+    }
+
+    return baseSignals;
+  }, [overlaySignals, activeInstrument, confidenceThreshold, latestSignal, draggedPrices, manualPlannerActive, manualSignal]);
+
+  // Reset dragged prices when latestSignal changes or when manual planner toggles
+  useEffect(() => {
+    if (manualPlannerActive) {
+      if (manualPrices) {
+        setDraggedPrices(manualPrices);
+      } else {
+        const isBuy = modalDirection === 'BUY';
+        const entry = livePrice;
+        const sl = isBuy ? entry * 0.99 : entry * 1.01;
+        const tp = isBuy ? entry * 1.02 : entry * 0.98;
+        const initialManual = { entry, tp, sl };
+        setManualPrices(initialManual);
+        setDraggedPrices(initialManual);
+      }
+    } else if (latestSignal) {
+      setDraggedPrices({
+        entry: latestSignal.entryPrice,
+        tp: latestSignal.takeProfit,
+        sl: latestSignal.stopLoss,
+      });
+    } else {
+      setDraggedPrices(null);
+    }
+  }, [latestSignal?.id, latestSignal?.entryPrice, latestSignal?.takeProfit, latestSignal?.stopLoss, manualPlannerActive, livePrice, modalDirection]);
+
+  /* ---------- Risk and Stake Calculations ---------- */
+  const riskMetrics = useMemo(() => {
+    if (!activePlannerSignal || !draggedPrices) return null;
+    const isBuy = activePlannerSignal.type === 'BUY';
+    const entry = draggedPrices.entry;
+    const tp = draggedPrices.tp;
+    const sl = draggedPrices.sl;
+
+    const slDist = Math.abs(entry - sl);
+    const tpDist = Math.abs(tp - entry);
+
+    // Reward to Risk Ratio
+    const rr = slDist > 0 ? (tpDist / slDist) : 0;
+
+    // Account Balance Risk calculation (2%)
+    const userBalance = balance !== null ? balance : 10000;
+    const maxRiskDollars = userBalance * 0.02;
+
+    // stake size recommendation
+    let recommendedStake = 10;
+    if (slDist > 0) {
+      recommendedStake = maxRiskDollars * (entry / slDist);
+      // Cap at 10% of balance or min $1
+      recommendedStake = Math.max(1, Math.min(recommendedStake, userBalance * 0.1));
+    }
+
+    return {
+      entry,
+      tp,
+      sl,
+      slDist,
+      tpDist,
+      rr,
+      maxRiskDollars,
+      recommendedStake,
+    };
+  }, [activePlannerSignal, draggedPrices, balance]);
+
+  const handleRiskLevelsChange = useCallback((entry: number, tp: number, sl: number) => {
+    setDraggedPrices({ entry, tp, sl });
+    if (manualPlannerActive) {
+      setManualPrices({ entry, tp, sl });
+    }
+  }, [manualPlannerActive]);
   const firstPrice = candles[0]?.open || livePrice;
   const changePct = ((livePrice - firstPrice) / firstPrice) * 100;
   const isChangePositive = changePct >= 0;
@@ -1434,6 +1636,63 @@ export default function DashboardPage() {
       setModalDuration('1m');
     }
     setShowConfirmModal(true);
+  };
+
+  const handleExecutePlannedTrade = () => {
+    if (!activePlannerSignal || !draggedPrices) return;
+    const isBuy = activePlannerSignal.type === 'BUY';
+    const recommended = riskMetrics?.recommendedStake || 10;
+    
+    setExecutionResult(null);
+    setModalDirection(isBuy ? 'BUY' : 'SELL');
+    setModalPreFilled(true);
+    setModalStake(Math.round(recommended * 100) / 100);
+    setModalDuration('1m');
+    setShowConfirmModal(true);
+  };
+
+  const [mt5RoutingLoading, setMt5RoutingLoading] = useState(false);
+  const handleRouteToMT5Bridge = async () => {
+    if (!activePlannerSignal || !draggedPrices) return;
+    const isBuy = activePlannerSignal.type === 'BUY';
+    const volume = riskMetrics?.recommendedStake || 1.0;
+    
+    setMt5RoutingLoading(true);
+    try {
+      const response = await fetch('/api/trading/mt5-bridge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: isBuy ? 'buy' : 'sell',
+          symbol: activeInstrument,
+          volume: Math.round((volume / 100) * 100) / 100, // normalized volume representation
+          sl: draggedPrices.sl,
+          tp: draggedPrices.tp,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to route trade to MT5');
+      }
+
+      triggerToast({
+        id: Math.random().toString(36).substring(2, 9),
+        type: 'mt5_success',
+        message: data.message || `MT5 position routed successfully. Ticket: ${data.ticket}`,
+        ticket: data.ticket,
+        symbol: data.symbol,
+        volume: data.volume,
+        action: data.action,
+        sl: data.sl,
+        tp: data.tp,
+      });
+    } catch (err: any) {
+      console.error('[MT5 Bridge Route Error]', err);
+      alert(`MT5 Routing Failure: ${err.message || 'Bridge is currently unreachable.'}`);
+    } finally {
+      setMt5RoutingLoading(false);
+    }
   };
 
   const activeInstObj = DERIV_INSTRUMENTS.find((i) => i.symbol === activeInstrument);
@@ -1501,9 +1760,15 @@ export default function DashboardPage() {
       <aside className="w-14 bg-[var(--bg-secondary)] border-r border-[var(--border-color)] flex flex-col items-center py-4 justify-between shrink-0">
         <div className="flex flex-col items-center gap-6 w-full">
           {/* Logo Icon */}
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#8a2be2] to-[#00f0ff] flex items-center justify-center shadow-lg shadow-[#00f0ff]/10">
-            <span className="font-display font-bold text-sm tracking-wider text-white">T</span>
-          </div>
+          {portalConfig.logo_url ? (
+            <img src={portalConfig.logo_url} alt={portalConfig.portal_name} className="w-8 h-8 rounded-lg object-contain shadow-lg shadow-[#00f0ff]/10" />
+          ) : (
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#8a2be2] to-[#00f0ff] flex items-center justify-center shadow-lg shadow-[#00f0ff]/10 animate-pulse">
+              <span className="font-display font-bold text-sm tracking-wider text-white">
+                {portalConfig.portal_name.charAt(0).toUpperCase()}
+              </span>
+            </div>
+          )}
           
           {/* Navigation Group */}
           <nav className="flex flex-col items-center gap-4 w-full">
@@ -1851,6 +2116,7 @@ export default function DashboardPage() {
                 fvgs={fvgs}
                 activeInstrument={activeInstrument}
                 activeTimeframe={activeTimeframe}
+                onRiskLevelsChange={handleRiskLevelsChange}
               />
             )}
           </div>
@@ -1911,7 +2177,7 @@ export default function DashboardPage() {
                       {/* Drop-up details panel for Confluence IQ */}
                       <div className="absolute bottom-full left-0 mb-2 w-64 bg-black/95 border border-[#00ff96]/30 p-2.5 rounded shadow-2xl transition-all duration-200 scale-95 opacity-0 pointer-events-none group-hover:scale-100 group-hover:opacity-100 group-hover:pointer-events-auto z-50 font-mono text-[9px] text-gray-300 space-y-1.5">
                         <div className="text-[10px] font-bold text-white border-b border-white/10 pb-1.5 flex justify-between items-center">
-                          <span>THORIX CONFLUENCE IQ</span>
+                          <span>{portalConfig.portal_name.toUpperCase()} CONFLUENCE IQ</span>
                           <span className="text-[#00ff96] px-1 rounded bg-[#00ff96]/10 text-[9px]">
                             {latestSignal.confluenceScore}%
                           </span>
@@ -2031,7 +2297,7 @@ export default function DashboardPage() {
               )}
               {activeRightTab === 'rejections' && (
                 <>
-                  <Terminal size={11} className="text-[#ef4444]" /> Thorix Rejections
+                  <Terminal size={11} className="text-[#ef4444]" /> {portalConfig.portal_name.replace(' Portal', '')} Rejections
                 </>
               )}
               {activeRightTab === 'ai' && (
@@ -2058,6 +2324,117 @@ export default function DashboardPage() {
           <div className="flex-1 overflow-y-auto custom-scrollbar min-h-0">
             {activeRightTab === 'hud' && (
               <div className="p-3 space-y-3.5">
+                {/* On-Chart Risk Planner HUD */}
+                <div className="bg-gradient-to-tr from-[#0a1a24] to-[#040c14] border border-[#00E5FF]/20 rounded-xl p-3 shadow-lg relative overflow-hidden">
+                  <div className="absolute top-0 right-0 w-24 h-24 bg-[#00E5FF]/5 rounded-full blur-xl pointer-events-none" />
+                  
+                  <div className="flex justify-between items-center mb-2.5">
+                    <h4 className="text-[10px] font-bold uppercase tracking-widest text-[#00E5FF] flex items-center gap-1.5 font-display">
+                      <Target size={12} className="text-[#00E5FF] animate-pulse" /> On-Chart Risk Planner
+                    </h4>
+                    <span className={`text-[8px] font-mono font-bold px-1.5 py-0.5 rounded ${
+                      activePlannerSignal ? 'bg-green-500/10 text-green-400 border border-green-500/20' : 'bg-white/5 text-gray-500'
+                    }`}>
+                      {activePlannerSignal ? 'ACTIVE' : 'AWAITING SETUP'}
+                    </span>
+                  </div>
+
+                  {activePlannerSignal && riskMetrics ? (
+                    <div className="space-y-3">
+                      {/* Metric Grid */}
+                      <div className="grid grid-cols-2 gap-2 font-mono text-[10px]">
+                        <div className="bg-white/5 p-2 rounded border border-white/5">
+                          <span className="text-gray-500 block text-[7.5px] uppercase">Plan Type</span>
+                          <span className={`font-bold flex items-center gap-1 mt-0.5 ${
+                            activePlannerSignal.type === 'BUY' ? 'text-[#00c87a]' : 'text-[#ff3d5a]'
+                          }`}>
+                            {activePlannerSignal.type === 'BUY' ? '▲ BUY' : '▼ SELL'}
+                            <span className="text-[7px] text-gray-500 font-normal">({activePlannerSignal.strategy})</span>
+                          </span>
+                        </div>
+                        <div className="bg-white/5 p-2 rounded border border-white/5">
+                          <span className="text-gray-500 block text-[7.5px] uppercase">R:R Ratio</span>
+                          <span className="text-white font-bold block mt-0.5">
+                            1:{riskMetrics.rr.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="bg-white/5 p-2 rounded border border-white/5">
+                          <span className="text-gray-500 block text-[7.5px] uppercase">Recommended Stake</span>
+                          <span className="text-[#00E5FF] font-bold block mt-0.5">
+                            ${riskMetrics.recommendedStake.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="bg-white/5 p-2 rounded border border-white/5">
+                          <span className="text-gray-500 block text-[7.5px] uppercase">Risk Cap (2%)</span>
+                          <span className="text-amber-500 font-bold block mt-0.5">
+                            ${riskMetrics.maxRiskDollars.toFixed(2)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Draggable Price levels info */}
+                      <div className="bg-black/35 border border-white/5 rounded-lg p-2 space-y-1.5 font-mono text-[9px]">
+                        <div className="flex justify-between items-center text-gray-400">
+                          <span>Entry level:</span>
+                          <span className="text-white font-bold">{riskMetrics.entry.toFixed(pricePrecision)}</span>
+                        </div>
+                        <div className="flex justify-between items-center text-gray-400">
+                          <span>Target TP:</span>
+                          <span className="text-[#00ff96] font-bold">{riskMetrics.tp.toFixed(pricePrecision)}</span>
+                        </div>
+                        <div className="flex justify-between items-center text-gray-400">
+                          <span>Stop Loss:</span>
+                          <span className="text-[#ff3d5a] font-bold">{riskMetrics.sl.toFixed(pricePrecision)}</span>
+                        </div>
+                        <div className="border-t border-white/5 pt-1 mt-1 flex justify-between items-center text-gray-500 text-[8px]">
+                          <span>SL Distance:</span>
+                          <span className="text-gray-300">{(riskMetrics.slDist).toFixed(pricePrecision)} points</span>
+                        </div>
+                      </div>
+
+                      {/* Actions */}
+                      <div className="flex flex-col gap-2">
+                        <button
+                          onClick={handleExecutePlannedTrade}
+                          className="w-full py-2 bg-gradient-to-r from-[#00E5FF] to-purple-600 hover:opacity-90 text-white rounded-lg text-xs font-[Rajdhani,sans-serif] font-bold uppercase tracking-wider transition-all shadow-md shadow-[#00E5FF]/10 flex items-center justify-center gap-1.5"
+                        >
+                          <Play size={11} fill="currentColor" /> Execute planned trade
+                        </button>
+                        <button
+                          onClick={handleRouteToMT5Bridge}
+                          disabled={mt5RoutingLoading}
+                          className="w-full py-1.5 border border-purple-500/30 hover:border-purple-500/50 bg-purple-500/10 text-purple-300 hover:text-white rounded-lg text-[10px] font-mono uppercase tracking-wider transition-all disabled:opacity-50 flex items-center justify-center gap-1.5"
+                        >
+                          {mt5RoutingLoading ? (
+                            <span className="animate-spin inline-block w-2.5 h-2.5 border border-purple-300 border-t-transparent rounded-full" />
+                          ) : (
+                            <span>🌐 Route to MT5 Bridge</span>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-center py-4 text-gray-500 font-mono text-[9px] leading-relaxed">
+                      Select an active signal from the chart or click below to enable the Manual Planner to set custom levels.
+                    </div>
+                  )}
+
+                  {/* Manual Planner Toggle */}
+                  <div className="mt-2.5 border-t border-white/5 pt-2 flex justify-between items-center">
+                    <span className="text-[8.5px] font-mono text-gray-500">Manual Planning mode:</span>
+                    <button
+                      onClick={() => setManualPlannerActive(!manualPlannerActive)}
+                      className={`px-2 py-1 rounded text-[8.5px] font-bold uppercase tracking-wider transition-all border ${
+                        manualPlannerActive
+                          ? 'bg-red-500/10 border-red-500/30 text-[#ef4444]'
+                          : 'bg-[#00E5FF]/10 border-[#00E5FF]/30 text-[#00E5FF]'
+                      }`}
+                    >
+                      {manualPlannerActive ? 'Deactivate' : 'Activate'}
+                    </button>
+                  </div>
+                </div>
+
                 {/* Market Trend Bias */}
                 <div className="bg-black/25 dark:bg-white/[0.02] border border-white/5 rounded-lg p-2.5">
                   <div className="flex justify-between items-center mb-1.5">
@@ -2975,7 +3352,7 @@ export default function DashboardPage() {
                 ? 'text-[#ef4444] bg-white/5 shadow-[0_0_8px_rgba(239,68,68,0.15)] border border-[#ef4444]/20'
                 : 'text-gray-500 hover:text-white hover:bg-white/5 border border-transparent'
             }`}
-            title="Thorix Rejections Feed"
+            title={`${portalConfig.portal_name.replace(' Portal', '')} Rejections Feed`}
           >
             <Terminal size={18} />
           </button>
@@ -3101,6 +3478,24 @@ export default function DashboardPage() {
               }}
             >
               <Terminal size={12} className={activeTab === 'terminal' ? 'text-[#00f0ff]' : 'text-gray-500'} /> CLI Terminal
+            </button>
+            <button
+              onClick={() => {
+                if (showBottomPanel && activeTab === 'backtest') {
+                  toggleBottomPanel();
+                } else {
+                  setActiveTab('backtest');
+                  if (!showBottomPanel) toggleBottomPanel();
+                }
+              }}
+              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display flex items-center gap-1.5"
+              style={{
+                borderColor: activeTab === 'backtest' ? 'var(--accent-cyan)' : 'transparent',
+                color: activeTab === 'backtest' ? '#ffffff' : 'rgba(255,255,255,0.4)',
+                textShadow: activeTab === 'backtest' ? '0 0 8px rgba(0, 240, 255, 0.4)' : 'none',
+              }}
+            >
+              <Sparkles size={12} className={activeTab === 'backtest' ? 'text-[#00f0ff]' : 'text-gray-500'} /> Backtest Sandbox
             </button>
           </div>
 
@@ -3343,6 +3738,335 @@ export default function DashboardPage() {
               />
             </div>
             )}
+
+          {activeTab === 'backtest' && (
+            <div className="h-full flex flex-col md:flex-row gap-4 p-4 overflow-y-auto custom-scrollbar font-mono text-[11px]">
+              {/* Backtest Control Form */}
+              <div className="w-full md:w-64 shrink-0 flex flex-col gap-3.5 bg-black/40 border border-[var(--border-color)] p-4 rounded-lg">
+                <span className="text-[10px] text-gray-400 font-bold uppercase tracking-widest block border-b border-white/10 pb-2">
+                  Backtest Settings
+                </span>
+                
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-gray-500 uppercase text-[9px]">Instrument</span>
+                  <select
+                    value={backtestInstrument}
+                    onChange={(e) => setBacktestInstrument(e.target.value)}
+                    className="bg-black/60 border border-white/10 rounded px-2 py-1.5 text-white font-mono text-[11px] outline-none focus:border-[#00f0ff] focus:ring-1 focus:ring-[#00f0ff]/20"
+                  >
+                    {DERIV_INSTRUMENTS.map((inst) => (
+                      <option key={inst.symbol} value={inst.symbol}>{inst.label}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-gray-500 uppercase text-[9px]">Timeframe</span>
+                  <select
+                    value={backtestTimeframe}
+                    onChange={(e) => setBacktestTimeframe(e.target.value)}
+                    className="bg-black/60 border border-white/10 rounded px-2 py-1.5 text-white font-mono text-[11px] outline-none focus:border-[#00f0ff] focus:ring-1 focus:ring-[#00f0ff]/20"
+                  >
+                    {TIMEFRAMES.map((tf) => (
+                      <option key={tf} value={tf}>{tf}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-gray-500 uppercase text-[9px]">Strategy</span>
+                  <select
+                    value={backtestStrategy}
+                    onChange={(e) => setBacktestStrategy(e.target.value)}
+                    className="bg-black/60 border border-white/10 rounded px-2 py-1.5 text-white font-mono text-[11px] outline-none focus:border-[#00f0ff] focus:ring-1 focus:ring-[#00f0ff]/20"
+                  >
+                    <option value="ALL">ALL STRATEGIES</option>
+                    <option value="EMA">ICT Order Blocks</option>
+                    <option value="RSI">Supply & Demand</option>
+                    <option value="BOLLINGER">VWAP Reversion</option>
+                    <option value="S/R">Break of Structure</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex justify-between uppercase text-[9px]">
+                    <span className="text-gray-500">Confidence Threshold</span>
+                    <span className="text-[#00E5FF] font-bold">{backtestConfidence}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={50}
+                    max={95}
+                    step={5}
+                    value={backtestConfidence}
+                    onChange={(e) => setBacktestConfidence(Number(e.target.value))}
+                    className="w-full h-1 bg-white/10 rounded accent-[#00E5FF] cursor-pointer"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-gray-500 uppercase text-[9px]">Candles Lookback</span>
+                  <select
+                    value={backtestCandles}
+                    onChange={(e) => setBacktestCandles(Number(e.target.value))}
+                    className="bg-black/60 border border-white/10 rounded px-2 py-1.5 text-white font-mono text-[11px] outline-none focus:border-[#00f0ff] focus:ring-1 focus:ring-[#00f0ff]/20"
+                  >
+                    <option value={500}>500 Candles (Fast)</option>
+                    <option value={1000}>1000 Candles</option>
+                    <option value={2000}>2000 Candles (Recommended)</option>
+                    <option value={5000}>5000 Candles (Deep Scan)</option>
+                  </select>
+                </div>
+
+                <button
+                  onClick={runHistoricalBacktest}
+                  disabled={backtestLoading}
+                  className={`w-full py-2.5 mt-2 rounded font-display font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-2 border ${
+                    backtestLoading
+                      ? 'bg-white/5 border-white/10 text-gray-500 cursor-not-allowed'
+                      : 'bg-[#00f0ff]/15 hover:bg-[#00f0ff]/25 border-[#00f0ff]/30 text-[#00f0ff] active:scale-[0.98]'
+                  }`}
+                >
+                  {backtestLoading ? (
+                    <>
+                      <div className="w-3.5 h-3.5 border-2 border-t-transparent border-[#00f0ff] rounded-full animate-spin" />
+                      Simulating...
+                    </>
+                  ) : (
+                    <>
+                      <Play size={12} /> Run Backtest
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Backtest Results Area */}
+              <div className="flex-1 min-w-0 flex flex-col gap-4">
+                {!backtestResults && !backtestLoading && (
+                  <div className="flex-1 border border-dashed border-[var(--border-color)] bg-black/10 rounded-lg flex flex-col items-center justify-center p-8 text-center text-gray-500 min-h-[300px]">
+                    <Sparkles size={36} className="text-[#00E5FF]/20 mb-3 animate-pulse" />
+                    <span className="font-display font-bold text-xs uppercase tracking-widest text-white/60 mb-1">
+                      Algorithmic Sandbox Ready
+                    </span>
+                    <span className="text-[10px] max-w-sm leading-relaxed">
+                      Select your historical backtesting parameters and run a chronological trade execution simulation using Thorix's multi-stage rejections and Confluence IQ models.
+                    </span>
+                  </div>
+                )}
+
+                {backtestLoading && (
+                  <div className="flex-1 border border-[var(--border-color)] bg-black/10 rounded-lg flex flex-col items-center justify-center p-8 text-center text-gray-500 min-h-[300px]">
+                    <div className="w-8 h-8 border-3 border-t-transparent border-[#00f0ff] rounded-full animate-spin mb-4" />
+                    <span className="font-display font-bold text-xs uppercase tracking-widest text-[#00f0ff] mb-1 animate-pulse">
+                      Running Quantitative Simulator
+                    </span>
+                    <span className="text-[10px]">
+                      Fetching historical ticks, evaluating structures, scanning blocks, and auditing drawdown risk rules...
+                    </span>
+                  </div>
+                )}
+
+                {backtestResults && (
+                  <>
+                    {/* Performance Summary Metrics Grid */}
+                    <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+                      <div className="bg-black/35 border border-[var(--border-color)] rounded-lg p-3.5 flex flex-col justify-between">
+                        <span className="text-gray-500 uppercase text-[9px]">Net Profit</span>
+                        <span className={`text-xl font-bold font-display tracking-wide block mt-1.5 ${
+                          backtestResults.stats.netProfit >= 0 ? 'text-[#10b981]' : 'text-[#ef4444]'
+                        }`}>
+                          {backtestResults.stats.netProfit >= 0 ? '+' : ''}${backtestResults.stats.netProfit.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        </span>
+                        <span className="text-[8px] text-gray-500 mt-2 block">2% balance compounding risk</span>
+                      </div>
+                      
+                      <div className="bg-black/35 border border-[var(--border-color)] rounded-lg p-3.5 flex flex-col justify-between">
+                        <span className="text-gray-500 uppercase text-[9px]">Win Rate</span>
+                        <span className="text-xl font-bold font-display text-[#10b981] tracking-wide block mt-1.5">
+                          {backtestResults.stats.winRate}%
+                        </span>
+                        <span className="text-[8px] text-gray-500 mt-2 block">
+                          {backtestResults.stats.wins} wins / {backtestResults.stats.losses} losses
+                        </span>
+                      </div>
+
+                      <div className="bg-black/35 border border-[var(--border-color)] rounded-lg p-3.5 flex flex-col justify-between">
+                        <span className="text-gray-500 uppercase text-[9px]">Profit Factor</span>
+                        <span className="text-xl font-bold font-display text-white/95 tracking-wide block mt-1.5">
+                          {backtestResults.stats.profitFactor}
+                        </span>
+                        <span className="text-[8px] text-gray-500 mt-2 block">Gross profit vs loss ratio</span>
+                      </div>
+
+                      <div className="bg-black/35 border border-[var(--border-color)] rounded-lg p-3.5 flex flex-col justify-between">
+                        <span className="text-gray-500 uppercase text-[9px]">Max Drawdown</span>
+                        <span className="text-xl font-bold font-display text-[#f59e0b] tracking-wide block mt-1.5">
+                          {backtestResults.stats.maxDrawdownPct}%
+                        </span>
+                        <span className="text-[8px] text-gray-500 mt-2 block">Peak-to-trough capital decline</span>
+                      </div>
+
+                      <div className="bg-black/35 border border-[var(--border-color)] rounded-lg p-3.5 flex flex-col justify-between col-span-2 lg:col-span-1">
+                        <span className="text-gray-500 uppercase text-[9px]">Rounds Executed</span>
+                        <span className="text-xl font-bold font-display text-[#00E5FF] tracking-wide block mt-1.5">
+                          {backtestResults.stats.totalTrades}
+                        </span>
+                        <span className="text-[8px] text-gray-500 mt-2 block">
+                          Scanned {backtestResults.candlesCount} candle rounds {backtestResults.isMock ? '(Simulated Feed)' : '(Live Feed)'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Neon Equity Curve Graph Container */}
+                    <div className="bg-black/35 border border-[var(--border-color)] rounded-lg p-4 flex flex-col gap-2.5">
+                      <span className="text-gray-400 uppercase text-[9px] font-bold tracking-widest block border-b border-white/5 pb-2">
+                        Equity Growth Curve
+                      </span>
+                      <div className="w-full h-44 relative">
+                        {/* Dynamic SVG Drawing for Equity Line */}
+                        {(() => {
+                          const curve = backtestResults.equityCurve || [];
+                          if (curve.length === 0) return null;
+                          const balances = curve.map((d: any) => d.balance);
+                          const minBal = Math.min(...balances, 10000) * 0.95;
+                          const maxBal = Math.max(...balances, 10000) * 1.05;
+                          const balRange = maxBal - minBal || 1;
+
+                          const width = 800;
+                          const height = 160;
+                          const points = curve.map((d: any, idx: number) => {
+                            const x = (idx / (curve.length - 1 || 1)) * width;
+                            const y = height - ((d.balance - minBal) / balRange) * height;
+                            return `${x},${y}`;
+                          });
+
+                          const pathData = points.length > 0 ? `M ${points.join(' L ')}` : '';
+                          const fillPathData = points.length > 0 
+                            ? `${pathData} L ${width},${height} L 0,${height} Z` 
+                            : '';
+
+                          return (
+                            <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-full overflow-visible" preserveAspectRatio="none">
+                              <defs>
+                                <linearGradient id="equityGradient" x1="0" y1="0" x2="0" y2="1">
+                                  <stop offset="0%" stopColor="#00E5FF" stopOpacity="0.25" />
+                                  <stop offset="100%" stopColor="#00E5FF" stopOpacity="0.0" />
+                                </linearGradient>
+                                <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+                                  <feGaussianBlur stdDeviation="3" result="blur" />
+                                  <feComposite in="SourceGraphic" in2="blur" operator="over" />
+                                </filter>
+                              </defs>
+                              
+                              {/* Horizontal Gridlines */}
+                              {[0.25, 0.5, 0.75].map((pct, gIdx) => (
+                                <line
+                                  key={gIdx}
+                                  x1="0"
+                                  y1={height * pct}
+                                  x2={width}
+                                  y2={height * pct}
+                                  stroke="rgba(255,255,255,0.04)"
+                                  strokeWidth="1"
+                                  strokeDasharray="4 4"
+                                />
+                              ))}
+
+                              {/* Base Balance indicator */}
+                              <line
+                                x1="0"
+                                y1={height - ((10000 - minBal) / balRange) * height}
+                                x2={width}
+                                y2={height - ((10000 - minBal) / balRange) * height}
+                                stroke="rgba(255,255,255,0.15)"
+                                strokeWidth="1.5"
+                                strokeDasharray="3 3"
+                              />
+
+                              {/* Gradient Area Fill */}
+                              {fillPathData && (
+                                <path d={fillPathData} fill="url(#equityGradient)" />
+                              )}
+
+                              {/* Color Line Path with Neon Glow filter */}
+                              {pathData && (
+                                <path
+                                  d={pathData}
+                                  fill="none"
+                                  stroke="#00E5FF"
+                                  strokeWidth="2.5"
+                                  filter="url(#glow)"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              )}
+                            </svg>
+                          );
+                        })()}
+                      </div>
+                      <div className="flex justify-between text-[8px] text-gray-500 font-mono mt-1 border-t border-white/5 pt-1.5">
+                        <span>Start balance: $10,000.00</span>
+                        <span>Latest balance: ${backtestResults.stats.endingBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+                      </div>
+                    </div>
+
+                    {/* Trade Simulation Ledger */}
+                    <div className="bg-black/35 border border-[var(--border-color)] rounded-lg p-4 flex flex-col gap-2 flex-1 min-h-[220px]">
+                      <span className="text-gray-400 uppercase text-[9px] font-bold tracking-widest block border-b border-white/5 pb-2">
+                        Execution Ledger ({backtestResults.trades.length} Positions)
+                      </span>
+                      <div className="flex-1 overflow-y-auto custom-scrollbar max-h-[280px] select-none pr-0.5">
+                        {backtestResults.trades.length === 0 ? (
+                          <div className="text-center text-gray-500 italic py-8 text-[10px]">
+                            No trades executed under current parameters. Try lowering the confidence threshold.
+                          </div>
+                        ) : (
+                          <table className="w-full text-left font-mono text-[10px]">
+                            <thead>
+                              <tr className="text-gray-500 border-b border-white/5 uppercase tracking-wider text-[8px]">
+                                <th className="py-2">Setup ID</th>
+                                <th className="py-2">Type</th>
+                                <th className="py-2">Strategy</th>
+                                <th className="py-2">Entry Price</th>
+                                <th className="py-2">Exit Price</th>
+                                <th className="py-2">R:R</th>
+                                <th className="py-2">Score</th>
+                                <th className="py-2 text-right">Result PnL</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-white/[0.03]">
+                              {backtestResults.trades.map((t: any) => (
+                                <tr key={t.id} className="hover:bg-white/[0.02] transition-colors">
+                                  <td className="py-1.5 text-gray-400 font-bold">{t.id}</td>
+                                  <td className="py-1.5">
+                                    <span className={`font-bold ${t.type === 'BUY' ? 'text-[#10b981]' : 'text-[#ef4444]'}`}>
+                                      {t.type}
+                                    </span>
+                                  </td>
+                                  <td className="py-1.5 text-white/80">{t.strategy}</td>
+                                  <td className="py-1.5">{t.entryPrice.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
+                                  <td className="py-1.5">{t.exitPrice ? t.exitPrice.toLocaleString('en-US', { minimumFractionDigits: 2 }) : '—'}</td>
+                                  <td className="py-1.5 text-[#00E5FF]">1:{t.rrRatio.toFixed(1)}</td>
+                                  <td className="py-1.5 text-gray-300">{t.confluenceScore}%</td>
+                                  <td className={`py-1.5 text-right font-bold ${
+                                    t.status === 'WIN' ? 'text-[#10b981]' :
+                                    t.status === 'LOSS' ? 'text-[#ef4444]' : 'text-gray-400'
+                                  }`}>
+                                    {t.status === 'WIN' ? '+' : ''}
+                                    {t.status === 'OPEN' ? '$0.00' : `$${t.profit.toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
           </div>
         )}
       </footer>
@@ -3586,6 +4310,21 @@ export default function DashboardPage() {
                   </p>
                   <div className="text-[9px] text-gray-500 font-mono mt-0.5">
                     Contract ID: {toast.contractId}
+                  </div>
+                </div>
+              ) : toast.type === 'mt5_success' ? (
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-purple-400 flex items-center gap-1 font-display uppercase tracking-wider">
+                      🌐 MT5 BRIDGE ORDER
+                    </span>
+                    <span className="text-[8px] text-gray-500 font-mono">JUST NOW</span>
+                  </div>
+                  <p className="text-[10px] text-gray-300 leading-normal">
+                    {toast.message}
+                  </p>
+                  <div className="text-[9px] text-gray-500 font-mono mt-0.5">
+                    Ticket: {toast.ticket} | Vol: {toast.volume} | SL: {toast.sl} | TP: {toast.tp}
                   </div>
                 </div>
               ) : (

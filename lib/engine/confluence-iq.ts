@@ -70,7 +70,43 @@ export function calculateConfluenceIQ(
   const recentShifts = (marketStructure.shifts || []).filter((s) => s.index >= cutoffIndex);
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 1: Trend Alignment (15 points max)
+  // Self-Correcting Dynamic Weights (ML Regime Classification)
+  // ───────────────────────────────────────────────────────────────────────────
+  let maxTrend = 15;
+  let maxBOS = 15;
+  let maxCHOCH = 15;
+  let maxLiq = 20;
+  let maxOB = 15;
+  let maxFVG = 10;
+  let maxVol = 5;
+  let maxMom = 5;
+
+  const regime = volAnalysis.state;
+
+  if (regime === 'RANGING' || regime === 'CONTRACTING') {
+    // Range-Bound Regime: De-escalate trend indicators, boost support/resistance, blocks and sweeps
+    maxTrend = 5;
+    maxBOS = 10;
+    maxCHOCH = 10;
+    maxLiq = 25;
+    maxOB = 25;
+    maxFVG = 10;
+    maxVol = 10;
+    maxMom = 5;
+  } else if (regime === 'TRENDING' || regime === 'EXPANDING' || regime === 'EXPLOSIVE') {
+    // Trending/Breakout Regime: Escalated significance for structural trend alignment and swing shifts
+    maxTrend = 25;
+    maxBOS = 20;
+    maxCHOCH = 15;
+    maxLiq = 10;
+    maxOB = 10;
+    maxFVG = 10;
+    maxVol = 5;
+    maxMom = 5;
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Factor 1: Trend Alignment (maxTrend points max)
   // ───────────────────────────────────────────────────────────────────────────
   let trendScore = 0;
   let trendDetails = '';
@@ -83,16 +119,16 @@ export function calculateConfluenceIQ(
     isTrendAligned = (setup.type === 'BUY' && bias === 'Bullish') || (setup.type === 'SELL' && bias === 'Bearish');
     
     if (isTrendAligned) {
-      trendScore = Math.round(15 * (agreement / 100));
-      trendDetails = `Dominant MTF bias is aligned (${bias}) with ${agreement}% agreement (Score: ${trendScore}/15).`;
+      trendScore = Math.round(maxTrend * (agreement / 100));
+      trendDetails = `Dominant MTF bias is aligned (${bias}) with ${agreement}% agreement (Score: ${trendScore}/${maxTrend}).`;
     } else {
       trendScore = 0;
-      trendDetails = `Dominant MTF bias is counter-trend or neutral (${bias}) (Score: 0/15).`;
+      trendDetails = `Dominant MTF bias is counter-trend or neutral (${bias}) (Score: 0/${maxTrend}).`;
     }
   } else {
     // Fallback for backward compatibility
     isTrendAligned = checkHTFTrendAlignment(candles, setup.type);
-    trendScore = isTrendAligned ? 15 : 0;
+    trendScore = isTrendAligned ? maxTrend : 0;
     trendDetails = isTrendAligned
       ? 'HTF trend (SMA slope) is aligned with setup direction.'
       : 'HTF trend (SMA slope) opposes setup direction.';
@@ -103,12 +139,12 @@ export function calculateConfluenceIQ(
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 2: Break of Structure (15 points max)
+  // Factor 2: Break of Structure (maxBOS points max)
   // ───────────────────────────────────────────────────────────────────────────
   const hasBOS = recentShifts.some(
     (s) => setup.type === 'BUY' ? s.type === 'BULLISH_BOS' : s.type === 'BEARISH_BOS'
   );
-  const bosScore = hasBOS ? 15 : 0;
+  const bosScore = hasBOS ? maxBOS : 0;
   const bosDetails = hasBOS
     ? 'Break of Structure (BOS) confirmed in setup direction.'
     : 'No active Break of Structure in setup direction within lookback.';
@@ -117,23 +153,23 @@ export function calculateConfluenceIQ(
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 3: Change of Character (15 points max)
+  // Factor 3: Change of Character (maxCHOCH points max)
   // ───────────────────────────────────────────────────────────────────────────
   const hasCHOCH = recentShifts.some(
     (s) => setup.type === 'BUY' ? s.type === 'BULLISH_CHOCH' : s.type === 'BEARISH_CHOCH'
   );
-  const chochScore = hasCHOCH ? 15 : 0;
+  const chochScore = hasCHOCH ? maxCHOCH : 0;
   const chochDetails = hasCHOCH
     ? 'Change of Character (CHOCH) trend reversal confirmed.'
     : 'No recent Change of Character trend reversal detected.';
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 4: Liquidity Sweeps (20 points max)
+  // Factor 4: Liquidity Sweeps (maxLiq points max)
   // ───────────────────────────────────────────────────────────────────────────
   const matchingSweeps = sweeps.filter((s) =>
     setup.type === 'BUY' ? s.type === 'BULLISH' : s.type === 'BEARISH'
   );
-  const liqScore = matchingSweeps.length > 0 ? 20 : 0;
+  const liqScore = matchingSweeps.length > 0 ? maxLiq : 0;
   const liqDetails = matchingSweeps.length > 0
     ? `Liquidity hunt swept key swing ${setup.type === 'BUY' ? 'low' : 'high'} level.`
     : 'No recent liquidity sweeps or stop hunts detected.';
@@ -142,7 +178,7 @@ export function calculateConfluenceIQ(
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 5: Order Block Proximity (15 points max)
+  // Factor 5: Order Block Proximity (maxOB points max)
   // ───────────────────────────────────────────────────────────────────────────
   const matchingObs = activeObs.filter(
     (ob) => !ob.isExhausted && ob.type === (setup.type === 'BUY' ? 'BULLISH' : 'BEARISH')
@@ -173,12 +209,12 @@ export function calculateConfluenceIQ(
     if (closestOb) {
       const normalizedDist = minObDist / currentAtr;
       if (normalizedDist === 0) {
-        obScore = 15;
+        obScore = maxOB;
         obDetails = `Entry inside matching ${closestOb.rank} Order Block.`;
       } else if (normalizedDist <= 1.5) {
         const prox = 1 - normalizedDist / 1.5;
         const rankMultiplier = closestOb.rank === 'INSTITUTIONAL' ? 1.0 : closestOb.rank === 'STRONG' ? 0.9 : 0.7;
-        obScore = Math.round(prox * 15 * rankMultiplier);
+        obScore = Math.round(prox * maxOB * rankMultiplier);
         obDetails = `Entry is close to active ${closestOb.rank} OB: ${normalizedDist.toFixed(2)}x ATR.`;
       } else {
         obScore = 0;
@@ -188,7 +224,7 @@ export function calculateConfluenceIQ(
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 6: FVG Imbalance Proximity (10 points max)
+  // Factor 6: FVG Imbalance Proximity (maxFVG points max)
   // ───────────────────────────────────────────────────────────────────────────
   const matchingFvgs = activeFvgs.filter(
     (f) => (f.status === 'OPEN' || f.status === 'PARTIAL') && f.type === (setup.type === 'BUY' ? 'BULLISH' : 'BEARISH')
@@ -219,11 +255,11 @@ export function calculateConfluenceIQ(
     if (closestFvg) {
       const normalizedDist = minFvgDist / currentAtr;
       if (normalizedDist === 0) {
-        fvgScore = 10;
+        fvgScore = maxFVG;
         fvgDetails = 'Entry inside active Fair Value Gap.';
       } else if (normalizedDist <= 1.5) {
         const prox = 1 - normalizedDist / 1.5;
-        fvgScore = Math.round(prox * 10);
+        fvgScore = Math.round(prox * maxFVG);
         fvgDetails = `Entry is close to FVG imbalance: ${normalizedDist.toFixed(2)}x ATR.`;
       } else {
         fvgScore = 0;
@@ -236,9 +272,9 @@ export function calculateConfluenceIQ(
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 7: Volatility State (5 points max)
+  // Factor 7: Volatility State (maxVol points max)
   // ───────────────────────────────────────────────────────────────────────────
-  let volScore = 5;
+  let volScore = maxVol;
   let volDetails = `Volatility environment is favorable (State: ${volAnalysis.state}).`;
   if (volAnalysis.state === 'CONTRACTING') {
     volScore = 0;
@@ -247,15 +283,15 @@ export function calculateConfluenceIQ(
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Factor 8: Momentum Strength (5 points max)
+  // Factor 8: Momentum Strength (maxMom points max)
   // ───────────────────────────────────────────────────────────────────────────
   let momScore = 0;
   let momDetails = 'Favorable directional momentum velocity is not established.';
   if (volAnalysis.momentumScore >= 55) {
-    momScore = 5;
+    momScore = maxMom;
     momDetails = `Strong momentum velocity confirmed (Score: ${volAnalysis.momentumScore}/100).`;
   } else if (volAnalysis.momentumScore >= 35) {
-    momScore = 3;
+    momScore = Math.round(maxMom * 0.6);
     momDetails = `Moderate momentum velocity detected (Score: ${volAnalysis.momentumScore}/100).`;
   }
 
@@ -316,14 +352,14 @@ export function calculateConfluenceIQ(
   }
 
   const factors: ConfluenceFactor[] = [
-    { name: 'Trend Alignment', score: trendScore, maxScore: 15, details: trendDetails },
-    { name: 'Break of Structure (BOS)', score: bosScore, maxScore: 15, details: bosDetails },
-    { name: 'Change of Character (CHOCH)', score: chochScore, maxScore: 15, details: chochDetails },
-    { name: 'Liquidity Sweeps', score: liqScore, maxScore: 20, details: liqDetails },
-    { name: 'Order Block Proximity', score: obScore, maxScore: 15, details: obDetails },
-    { name: 'FVG Imbalance Proximity', score: fvgScore, maxScore: 10, details: fvgDetails },
-    { name: 'Volatility State', score: volScore, maxScore: 5, details: volDetails },
-    { name: 'Momentum Strength', score: momScore, maxScore: 5, details: momDetails },
+    { name: 'Trend Alignment', score: trendScore, maxScore: maxTrend, details: trendDetails },
+    { name: 'Break of Structure (BOS)', score: bosScore, maxScore: maxBOS, details: bosDetails },
+    { name: 'Change of Character (CHOCH)', score: chochScore, maxScore: maxCHOCH, details: chochDetails },
+    { name: 'Liquidity Sweeps', score: liqScore, maxScore: maxLiq, details: liqDetails },
+    { name: 'Order Block Proximity', score: obScore, maxScore: maxOB, details: obDetails },
+    { name: 'FVG Imbalance Proximity', score: fvgScore, maxScore: maxFVG, details: fvgDetails },
+    { name: 'Volatility State', score: volScore, maxScore: maxVol, details: volDetails },
+    { name: 'Momentum Strength', score: momScore, maxScore: maxMom, details: momDetails },
   ];
 
   return {

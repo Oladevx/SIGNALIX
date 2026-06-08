@@ -127,8 +127,9 @@ console.log('====================================================\n');
   const result = evaluateTradeSetup(mockSetup, paddedCandles);
 
   // Verify that BOS Confluence bonus was applied
+  const expectedBOSMax = result.confluenceIQ?.factors.find(f => f.name === 'Break of Structure (BOS)')?.maxScore || 15;
   const bosBonus = result.penalties.find(p => p.factor === 'BOS Confluence');
-  assert(!!bosBonus && bosBonus.deduction === -15, 'Should award -15 deduction (bonus) for BOS Confluence');
+  assert(!!bosBonus && bosBonus.deduction === -expectedBOSMax, `Should award -${expectedBOSMax} deduction (bonus) for BOS Confluence`);
 
   // Verify score is clamped to 100 max
   assert(result.score <= 100, 'Final setup score must be clamped to 100 max');

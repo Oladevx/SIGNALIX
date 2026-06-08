@@ -38,8 +38,15 @@ const candlesCache = new Map<string, Candle[]>();
 let ws: WebSocket | null = null;
 const tickTracker = getTickTracker();
 
-export async function initBackgroundCoordinator() {
+let institutionalBroadcast: ((data: any) => void) | null = null;
+
+export async function initBackgroundCoordinator(broadcastFn?: (data: any) => void) {
   console.log('[BackgroundCoordinator] Starting background coordinator...');
+  if (broadcastFn) {
+    institutionalBroadcast = broadcastFn;
+  } else if ((global as any).broadcastToInstitutionalClients) {
+    institutionalBroadcast = (global as any).broadcastToInstitutionalClients;
+  }
   connectToDeriv();
 }
 
@@ -101,7 +108,10 @@ async function handleIncomingData(rawData: string) {
     if (data.msg_type === 'tick') {
       const tick = data.tick;
       if (tick) {
-        tickTracker.addTick(tick.symbol, tick.quote, tick.epoch * 1000);
+        const quote = parseFloat(tick.quote as any);
+        const epoch = Number(tick.epoch);
+        tickTracker.addTick(tick.symbol, quote, epoch * 1000);
+        aggregateCustomCandles(tick.symbol, quote, epoch);
       }
       return;
     }
@@ -177,6 +187,30 @@ async function runBackgroundScan(instrument: string, timeframe: string, candles:
   try {
     console.log(`[BackgroundCoordinator] Running background signal scan for ${instrument} (${timeframe})...`);
     
+    // Run engine once for this dataset
+    const result = await executeSignalEngine(candles, instrument, timeframe);
+
+    // Broadcast results to institutional WebSocket clients
+    if (institutionalBroadcast) {
+      console.log(`[BackgroundCoordinator] Broadcasting scan updates for ${instrument} (${timeframe}) to institutional feed...`);
+      institutionalBroadcast({
+        type: 'SCAN_UPDATE',
+        instrument,
+        timeframe,
+        data: {
+          signals: result.signals,
+          rejections: result.rejections,
+          marketStructure: result.marketStructure,
+          orderBlocks: result.orderBlocks,
+          fvgs: result.fvgs,
+          volatilityAnalysis: result.volatilityAnalysis,
+          spikeAnalysis: result.spikeAnalysis,
+          mtfConfluence: result.mtfConfluence
+        },
+        timestamp: Math.floor(Date.now() / 1000)
+      });
+    }
+
     // Fetch all profiles with valid tokens to persist signals to
     const { data: profiles, error } = await supabase
       .from('profiles')
@@ -184,13 +218,8 @@ async function runBackgroundScan(instrument: string, timeframe: string, candles:
       .not('deriv_token', 'is', null);
 
     if (error || !profiles || profiles.length === 0) {
-      // Still execute scan to maintain logs
-      await executeSignalEngine(candles, instrument, timeframe);
       return;
     }
-
-    // Run engine once for this dataset
-    const result = await executeSignalEngine(candles, instrument, timeframe);
     
     if (result.signals.length > 0) {
       console.log(`[BackgroundCoordinator] Confirmed ${result.signals.length} signals for ${instrument}. Persisting to active users...`);
@@ -257,5 +286,143 @@ async function sendPushNotification(userId: string, payload: any) {
     }
   } catch (err) {
     console.error(`[BackgroundCoordinator] Failed to send push alert to user ${userId}:`, err);
+  }
+}
+
+interface CustomAccumulator {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  time: number;
+  volume: number;
+}
+
+const customAccumulators = new Map<string, CustomAccumulator>();
+
+async function aggregateCustomCandles(symbol: string, quote: number, epoch: number) {
+  // 1. Minute candle (3m) aggregation
+  const tf3m = '3m';
+  const interval3m = 180; // seconds
+  const candleTime3m = epoch - (epoch % interval3m);
+  const accumKey3m = `${symbol}_${tf3m}_accum`;
+  const cacheKey3m = `${symbol}_${tf3m}`;
+
+  let accum3m = customAccumulators.get(accumKey3m);
+  if (!accum3m) {
+    accum3m = {
+      open: quote,
+      high: quote,
+      low: quote,
+      close: quote,
+      time: candleTime3m,
+      volume: 1,
+    };
+    customAccumulators.set(accumKey3m, accum3m);
+  } else if (accum3m.time === candleTime3m) {
+    accum3m.high = Math.max(accum3m.high, quote);
+    accum3m.low = Math.min(accum3m.low, quote);
+    accum3m.close = quote;
+    accum3m.volume += 1;
+  } else if (candleTime3m > accum3m.time) {
+    // 3m candle closed!
+    const closedCandle: Candle = {
+      time: accum3m.time,
+      open: accum3m.open,
+      high: accum3m.high,
+      low: accum3m.low,
+      close: accum3m.close,
+      volume: accum3m.volume,
+    };
+    
+    // Save to cache
+    const currentList = candlesCache.get(cacheKey3m) || [];
+    currentList.push(closedCandle);
+    if (currentList.length > 300) currentList.shift();
+    candlesCache.set(cacheKey3m, currentList);
+
+    // Save to database
+    await saveCandleToDatabase(symbol, tf3m, closedCandle);
+
+    // Run background scan on closed candle
+    await runBackgroundScan(symbol, tf3m, currentList);
+
+    // Start new accumulator
+    accum3m.open = quote;
+    accum3m.high = quote;
+    accum3m.low = quote;
+    accum3m.close = quote;
+    accum3m.time = candleTime3m;
+    accum3m.volume = 1;
+  }
+
+  // 2. Tick candle (100t) aggregation
+  const tf100t = '100t';
+  const accumKey100t = `${symbol}_${tf100t}_accum`;
+  const cacheKey100t = `${symbol}_${tf100t}`;
+
+  let accum100t = customAccumulators.get(accumKey100t);
+  if (!accum100t) {
+    accum100t = {
+      open: quote,
+      high: quote,
+      low: quote,
+      close: quote,
+      time: epoch,
+      volume: 1,
+    };
+    customAccumulators.set(accumKey100t, accum100t);
+  } else {
+    accum100t.high = Math.max(accum100t.high, quote);
+    accum100t.low = Math.min(accum100t.low, quote);
+    accum100t.close = quote;
+    accum100t.volume += 1;
+
+    if (accum100t.volume >= 100) {
+      // 100t candle closed!
+      const closedCandle: Candle = {
+        time: accum100t.time,
+        open: accum100t.open,
+        high: accum100t.high,
+        low: accum100t.low,
+        close: accum100t.close,
+        volume: accum100t.volume,
+      };
+
+      // Save to cache
+      const currentList = candlesCache.get(cacheKey100t) || [];
+      currentList.push(closedCandle);
+      if (currentList.length > 300) currentList.shift();
+      candlesCache.set(cacheKey100t, currentList);
+
+      // Save to database
+      await saveCandleToDatabase(symbol, tf100t, closedCandle);
+
+      // Run background scan
+      await runBackgroundScan(symbol, tf100t, currentList);
+
+      // Start new accumulator
+      customAccumulators.delete(accumKey100t);
+    }
+  }
+}
+
+async function saveCandleToDatabase(symbol: string, timeframe: string, candle: Candle) {
+  try {
+    const { error } = await supabase.from('custom_candles').insert({
+      instrument: symbol,
+      timeframe: timeframe,
+      time: candle.time,
+      open: candle.open,
+      high: candle.high,
+      low: candle.low,
+      close: candle.close,
+      volume: candle.volume,
+    });
+    if (error && !error.message.includes('relation "custom_candles" does not exist')) {
+      console.warn(`[BackgroundCoordinator] DB warning saving custom candle: ${error.message}`);
+    }
+  } catch (err: any) {
+    console.warn(`[BackgroundCoordinator] DB error saving custom candle:`, err.message);
   }
 }

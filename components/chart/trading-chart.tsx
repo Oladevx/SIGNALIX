@@ -59,6 +59,7 @@ export interface TradingChartProps {
   activeTimeframe?: string;
   orderBlocks?: any[];
   fvgs?: any[];
+  onRiskLevelsChange?: (entry: number, tp: number, sl: number) => void;
 }
 
 export interface TradingChartRef {
@@ -110,12 +111,20 @@ const TradingChart = memo(
         fvgs,
         activeInstrument,
         activeTimeframe,
+        onRiskLevelsChange,
       },
       ref,
     ) => {
       const containerRef = useRef<HTMLDivElement | null>(null);
-    const chartRef = useRef<IChartApi | null>(null);
-    const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+      const chartRef = useRef<IChartApi | null>(null);
+      const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+
+      // Refs for draggable price lines
+      const entryLineRef = useRef<any>(null);
+      const tpLineRef = useRef<any>(null);
+      const slLineRef = useRef<any>(null);
+      const latestPricesRef = useRef<{ entry: number; tp: number; sl: number; id?: string }>({ entry: 0, tp: 0, sl: 0 });
+      const draggedLineRef = useRef<'entry' | 'tp' | 'sl' | null>(null);
 
     // Keep track of dynamically created price lines and zone series
     const priceLinesRef = useRef<any[]>([]);
@@ -316,6 +325,128 @@ const TradingChart = memo(
       // onCrosshairMove intentionally excluded to avoid chart re-creation
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    /* ---- draggable price lines mouse interactions ---- */
+    useEffect(() => {
+      const container = containerRef.current;
+      if (!container) return;
+
+      const handleContainerMouseMove = (e: MouseEvent) => {
+        if (draggedLineRef.current) return;
+
+        const rect = container.getBoundingClientRect();
+        const mouseY = e.clientY - rect.top;
+
+        const series = seriesRef.current;
+        if (!series || !latestPricesRef.current.entry) {
+          container.style.cursor = 'default';
+          return;
+        }
+
+        const entryY = series.priceToCoordinate(latestPricesRef.current.entry);
+        const tpY = series.priceToCoordinate(latestPricesRef.current.tp);
+        const slY = series.priceToCoordinate(latestPricesRef.current.sl);
+
+        let hoverLine: 'entry' | 'tp' | 'sl' | null = null;
+        const tolerance = 8;
+
+        if (entryY !== null && Math.abs(mouseY - entryY) <= tolerance) {
+          hoverLine = 'entry';
+        } else if (tpY !== null && Math.abs(mouseY - tpY) <= tolerance) {
+          hoverLine = 'tp';
+        } else if (slY !== null && Math.abs(mouseY - slY) <= tolerance) {
+          hoverLine = 'sl';
+        }
+
+        if (hoverLine) {
+          container.style.cursor = 'ns-resize';
+        } else {
+          container.style.cursor = 'default';
+        }
+      };
+
+      const handleContainerMouseDown = (e: MouseEvent) => {
+        const rect = container.getBoundingClientRect();
+        const mouseY = e.clientY - rect.top;
+
+        const series = seriesRef.current;
+        if (!series || !latestPricesRef.current.entry) return;
+
+        const entryY = series.priceToCoordinate(latestPricesRef.current.entry);
+        const tpY = series.priceToCoordinate(latestPricesRef.current.tp);
+        const slY = series.priceToCoordinate(latestPricesRef.current.sl);
+
+        let hoverLine: 'entry' | 'tp' | 'sl' | null = null;
+        const tolerance = 8;
+
+        if (entryY !== null && Math.abs(mouseY - entryY) <= tolerance) {
+          hoverLine = 'entry';
+        } else if (tpY !== null && Math.abs(mouseY - tpY) <= tolerance) {
+          hoverLine = 'tp';
+        } else if (slY !== null && Math.abs(mouseY - slY) <= tolerance) {
+          hoverLine = 'sl';
+        }
+
+        if (hoverLine) {
+          e.preventDefault();
+          draggedLineRef.current = hoverLine;
+
+          // Disable chart navigation
+          chartRef.current?.applyOptions({
+            handleScroll: false,
+            handleScale: false,
+          });
+
+          const handleWindowMouseMove = (winEvent: MouseEvent) => {
+            if (!draggedLineRef.current) return;
+            const containerRect = container.getBoundingClientRect();
+            const winMouseY = winEvent.clientY - containerRect.top;
+            const price = series.coordinateToPrice(winMouseY);
+            if (price !== null && price > 0) {
+              const currentPrices = { ...latestPricesRef.current };
+              if (draggedLineRef.current === 'entry') {
+                currentPrices.entry = price;
+                entryLineRef.current?.applyOptions({ price });
+              } else if (draggedLineRef.current === 'tp') {
+                currentPrices.tp = price;
+                tpLineRef.current?.applyOptions({ price });
+              } else if (draggedLineRef.current === 'sl') {
+                currentPrices.sl = price;
+                slLineRef.current?.applyOptions({ price });
+              }
+              latestPricesRef.current = currentPrices;
+
+              // Fire the callback to update the parent HUD immediately
+              if (onRiskLevelsChange) {
+                onRiskLevelsChange(currentPrices.entry, currentPrices.tp, currentPrices.sl);
+              }
+            }
+          };
+
+          const handleWindowMouseUp = () => {
+            draggedLineRef.current = null;
+            // Re-enable chart navigation
+            chartRef.current?.applyOptions({
+              handleScroll: true,
+              handleScale: true,
+            });
+            window.removeEventListener('mousemove', handleWindowMouseMove);
+            window.removeEventListener('mouseup', handleWindowMouseUp);
+          };
+
+          window.addEventListener('mousemove', handleWindowMouseMove);
+          window.addEventListener('mouseup', handleWindowMouseUp);
+        }
+      };
+
+      container.addEventListener('mousemove', handleContainerMouseMove);
+      container.addEventListener('mousedown', handleContainerMouseDown);
+
+      return () => {
+        container.removeEventListener('mousemove', handleContainerMouseMove);
+        container.removeEventListener('mousedown', handleContainerMouseDown);
+      };
+    }, [onRiskLevelsChange]);
 
     /* ---- theme mode updates ---- */
     useEffect(() => {
@@ -540,6 +671,13 @@ const TradingChart = memo(
       const latestSig = filtered.length > 0 ? [...filtered].sort((a, b) => a.time - b.time)[filtered.length - 1] : null;
 
       if (latestSig) {
+        latestPricesRef.current = {
+          entry: latestSig.entry,
+          tp: latestSig.tp,
+          sl: latestSig.sl,
+          id: (latestSig as any).id || `${latestSig.time}-${latestSig.entry}`
+        };
+
         const strategyColor =
           STRATEGY_COLORS[latestSig.strategy] ?? DEFAULT_STRATEGY_COLOR;
 
@@ -553,6 +691,7 @@ const TradingChart = memo(
           title: `${latestSig.strategy} Entry`,
         });
         priceLinesRef.current.push(entryLine);
+        entryLineRef.current = entryLine;
 
         // Take-profit line
         const tpLine = series.createPriceLine({
@@ -564,6 +703,7 @@ const TradingChart = memo(
           title: 'TP',
         });
         priceLinesRef.current.push(tpLine);
+        tpLineRef.current = tpLine;
 
         // Stop-loss line
         const slLine = series.createPriceLine({
@@ -575,6 +715,7 @@ const TradingChart = memo(
           title: 'SL',
         });
         priceLinesRef.current.push(slLine);
+        slLineRef.current = slLine;
 
         // TP & SL Zones (entry to TP, entry to SL)
         const zoneCandles = candles.filter((c) => c.time >= latestSig.time);
@@ -625,6 +766,11 @@ const TradingChart = memo(
           slZoneSeries.setData(slData);
           zoneSeriesRef.current.push(slZoneSeries);
         }
+      } else {
+        latestPricesRef.current = { entry: 0, tp: 0, sl: 0 };
+        entryLineRef.current = null;
+        tpLineRef.current = null;
+        slLineRef.current = null;
       }
 
       /* --- markers --- */
