@@ -1810,7 +1810,7 @@ export default function DashboardPage() {
   return (
     <div className="flex h-screen w-screen overflow-hidden select-none bg-[var(--bg-primary)] text-[var(--text-primary)]">
       {/* LEFT NAVIGATION BAR */}
-      <aside className="w-14 bg-[var(--bg-secondary)] border-r border-[var(--border-color)] flex flex-col items-center py-4 justify-between shrink-0">
+      <aside className="hidden md:flex w-14 bg-[var(--bg-secondary)] border-r border-[var(--border-color)] flex flex-col items-center py-4 justify-between shrink-0">
         <div className="flex flex-col items-center gap-6 w-full">
           {/* Logo Icon */}
           {portalConfig.logo_url ? (
@@ -1890,11 +1890,23 @@ export default function DashboardPage() {
         {/*  TOPBAR                                                      */}
         {/* ============================================================ */}
         <header
-          className="flex items-center justify-between px-4 shrink-0 bg-[var(--bg-secondary)]/80 border-b border-[var(--border-color)] gap-2 relative z-30"
+          className="flex items-center justify-between px-3 md:px-4 shrink-0 bg-[var(--bg-secondary)]/80 border-b border-[var(--border-color)] gap-2 relative z-30"
           style={{ height: 50 }}
         >
-          {/* Left Side: Symbol Selector & Timeframe group */}
-          <div className="flex items-center gap-3">
+          {/* Left Side: Logo (mobile) + Symbol Selector & Timeframe group */}
+          <div className="flex items-center gap-2 md:gap-3">
+            {/* Mobile Logo */}
+            <div className="flex md:hidden mr-1 shrink-0">
+              {portalConfig.logo_url ? (
+                <img src={portalConfig.logo_url} alt={portalConfig.portal_name} className="w-7 h-7 rounded object-contain shadow-md" />
+              ) : (
+                <div className="w-7 h-7 rounded bg-gradient-to-tr from-[#8a2be2] to-[#00f0ff] flex items-center justify-center shadow-md">
+                  <span className="font-display font-bold text-xs text-white">
+                    {portalConfig.portal_name.charAt(0).toUpperCase()}
+                  </span>
+                </div>
+              )}
+            </div>
             {/* Symbol selector dropdown */}
             <div className="relative">
               <button
@@ -2070,7 +2082,46 @@ export default function DashboardPage() {
           </div>
 
           {/* Right Stats */}
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 md:gap-4">
+            {/* Mobile Sidebar Tab Triggers */}
+            <div className="flex md:hidden items-center gap-0.5 mr-1">
+              <button
+                onClick={() => handleRightTabClick('hud')}
+                className={`p-1.5 rounded transition-all ${
+                  showRightSidebar && activeRightTab === 'hud' ? 'text-[#00f0ff] bg-white/10' : 'text-gray-400 hover:text-white'
+                }`}
+                title="SMC HUD"
+              >
+                <Shield size={14} />
+              </button>
+              <button
+                onClick={() => handleRightTabClick('rejections')}
+                className={`p-1.5 rounded transition-all ${
+                  showRightSidebar && activeRightTab === 'rejections' ? 'text-[#ef4444] bg-white/10' : 'text-gray-400 hover:text-white'
+                }`}
+                title="Rejections"
+              >
+                <Terminal size={14} />
+              </button>
+              <button
+                onClick={() => handleRightTabClick('ai')}
+                className={`p-1.5 rounded transition-all ${
+                  showRightSidebar && activeRightTab === 'ai' ? 'text-[#00f0ff] bg-white/10' : 'text-gray-400 hover:text-white'
+                }`}
+                title="AI Analyst"
+              >
+                <Sparkles size={14} />
+              </button>
+              <button
+                onClick={() => handleRightTabClick('alerts')}
+                className={`p-1.5 rounded transition-all ${
+                  showRightSidebar && activeRightTab === 'alerts' ? 'text-[#00f0ff] bg-white/10' : 'text-gray-400 hover:text-white'
+                }`}
+                title="Price Alerts"
+              >
+                <Bell size={14} />
+              </button>
+            </div>
             {/* Live Bid/Ask (Desktop only) */}
             <div className="hidden lg:block text-right font-mono text-[10px]">
               <span className="text-[8px] uppercase tracking-wider text-gray-500 block">Bid / Ask</span>
@@ -2334,9 +2385,9 @@ export default function DashboardPage() {
 
         {/* ----- RIGHT: TABBED UTILITY PANEL ----- */}
         <aside 
-          className={`shrink-0 flex flex-col bg-[var(--bg-secondary)] hud-sidebar transition-all duration-300 ease-in-out z-40 absolute md:relative right-12 md:right-0 top-0 bottom-0 h-full max-w-[calc(100vw-48px)] md:max-w-none ${
+          className={`shrink-0 flex flex-col bg-[var(--bg-secondary)] hud-sidebar transition-all duration-300 ease-in-out z-40 absolute md:relative right-0 top-0 bottom-0 h-full max-w-full md:max-w-none ${
             showRightSidebar 
-              ? 'w-[calc(100vw-48px)] md:w-[320px] md:min-w-[280px] border-l border-[var(--border-color)] opacity-100' 
+              ? 'w-full md:w-[320px] md:min-w-[280px] border-l border-[var(--border-color)] opacity-100' 
               : 'w-0 min-w-0 border-l-0 opacity-0 pointer-events-none'
           }`}
         >
@@ -3385,7 +3436,7 @@ export default function DashboardPage() {
         </aside>
 
         {/* ----- FAR RIGHT: VERTICAL RAIL TABS ----- */}
-        <div className="w-12 shrink-0 bg-[var(--bg-secondary)] border-l border-[var(--border-color)] flex flex-col items-center py-4 gap-4 z-30 select-none">
+        <div className="hidden md:flex w-12 shrink-0 bg-[var(--bg-secondary)] border-l border-[var(--border-color)] flex flex-col items-center py-4 gap-4 z-30 select-none">
           <button
             onClick={() => handleRightTabClick('hud')}
             className={`p-2 rounded-lg transition-all ${
@@ -3458,8 +3509,8 @@ export default function DashboardPage() {
         style={{ height: showBottomPanel ? bottomPanelHeight : 36 }}
       >
         {/* Navigation Tabs */}
-        <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 shrink-0 bg-[var(--bg-tertiary)]/65" style={{ height: 36 }}>
-          <div className="flex items-center gap-1">
+        <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 shrink-0 bg-[var(--bg-tertiary)]/65 overflow-hidden" style={{ height: 36 }}>
+          <div className="flex items-center gap-1 overflow-x-auto scrollbar-none flex-nowrap whitespace-nowrap max-w-[calc(100vw-50px)] md:max-w-none select-none">
             <button
               onClick={() => {
                 if (showBottomPanel && activeTab === 'positions') {
@@ -3469,7 +3520,7 @@ export default function DashboardPage() {
                   if (!showBottomPanel) toggleBottomPanel();
                 }
               }}
-              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display"
+              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display shrink-0"
               style={{
                 borderColor: activeTab === 'positions' ? 'var(--accent-cyan)' : 'transparent',
                 color: activeTab === 'positions' ? '#ffffff' : 'rgba(255,255,255,0.4)',
@@ -3487,7 +3538,7 @@ export default function DashboardPage() {
                   if (!showBottomPanel) toggleBottomPanel();
                 }
               }}
-              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display"
+              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display shrink-0"
               style={{
                 borderColor: activeTab === 'history' ? 'var(--accent-cyan)' : 'transparent',
                 color: activeTab === 'history' ? '#ffffff' : 'rgba(255,255,255,0.4)',
@@ -3505,7 +3556,7 @@ export default function DashboardPage() {
                   if (!showBottomPanel) toggleBottomPanel();
                 }
               }}
-              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display"
+              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display shrink-0"
               style={{
                 borderColor: activeTab === 'stats' ? 'var(--accent-cyan)' : 'transparent',
                 color: activeTab === 'stats' ? '#ffffff' : 'rgba(255,255,255,0.4)',
@@ -3523,7 +3574,7 @@ export default function DashboardPage() {
                   if (!showBottomPanel) toggleBottomPanel();
                 }
               }}
-              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display flex items-center gap-1.5"
+              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display flex items-center gap-1.5 shrink-0"
               style={{
                 borderColor: activeTab === 'terminal' ? 'var(--accent-cyan)' : 'transparent',
                 color: activeTab === 'terminal' ? '#ffffff' : 'rgba(255,255,255,0.4)',
@@ -3541,7 +3592,7 @@ export default function DashboardPage() {
                   if (!showBottomPanel) toggleBottomPanel();
                 }
               }}
-              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display flex items-center gap-1.5"
+              className="px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 font-display flex items-center gap-1.5 shrink-0"
               style={{
                 borderColor: activeTab === 'backtest' ? 'var(--accent-cyan)' : 'transparent',
                 color: activeTab === 'backtest' ? '#ffffff' : 'rgba(255,255,255,0.4)',
@@ -3553,7 +3604,7 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex items-center gap-4 font-mono text-[10px] text-gray-500">
-            <div className="flex items-center gap-2">
+            <div className="hidden sm:flex items-center gap-2">
               <Clock size={11} /> Real-Time Updates active
             </div>
             <button
@@ -4594,30 +4645,32 @@ export default function DashboardPage() {
 
         @media (max-width: 767px) {
           .workspace-grid {
-            position: relative !important;
+            flex-direction: column !important;
+            height: 100% !important;
+            overflow: hidden !important;
+          }
+          .chart-column {
+            width: 100% !important;
+            flex: 1 1 auto !important;
+            min-height: 0 !important;
+          }
+          .chart-container {
+            height: 100% !important;
+            min-height: 0 !important;
+            flex: 1 1 auto !important;
+          }
+          .bottom-panel {
+            width: 100% !important;
+            flex: none !important;
           }
           .hud-sidebar {
             position: absolute !important;
-            right: 48px !important;
+            right: 0 !important;
             top: 0 !important;
             bottom: 0 !important;
             height: 100% !important;
             z-index: 40 !important;
             box-shadow: -10px 0 30px rgba(0, 0, 0, 0.5) !important;
-          }
-          .chart-column {
-            width: 100% !important;
-            flex: 1 1 auto !important;
-          }
-          .chart-container {
-            height: 55vh !important;
-            min-height: 400px !important;
-          }
-          .bottom-panel {
-            width: 100% !important;
-            height: auto !important;
-            min-height: 300px !important;
-            flex: none !important;
           }
         }
       `}</style>
